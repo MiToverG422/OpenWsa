@@ -320,7 +320,7 @@ def main():
     parser = argparse.ArgumentParser(description="Boot an isolated OpenWsa Android 17 GSI with Hyper-V")
     parser.add_argument("stage", type=Path)
     parser.add_argument("--lab-root", required=True, type=Path, help="Directory containing the disposable A17 staging files")
-    parser.add_argument("--seconds", type=int, default=240, choices=range(1, 601), metavar="1-600")
+    parser.add_argument("--seconds", type=int, default=240, choices=range(1, 3601), metavar="1-3600")
     parser.add_argument("--adb", action="store_true")
     parser.add_argument("--gpu", type=Path, help="Use the isolated Virtio GPU/gfxstream host DLL")
     parser.add_argument("--save-log", action="store_true")

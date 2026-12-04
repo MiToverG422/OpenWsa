@@ -73,4 +73,14 @@ Run the verifier from a second terminal after `hcs-run.log` reports the loopback
 python -B tools/a17/verify_gsi_boot.py $stage --key $labAdbKey
 ```
 
+For an interactive Windows window, pass `--scrcpy $scrcpyExe` to the verifier and give the VM enough time to stay open by passing `--seconds 1800` to the launcher. The tested scrcpy version is 5.0.1.
+
+```powershell
+python -B tools/a17/verify_gsi_boot.py $stage --key $labAdbKey --scrcpy $scrcpyExe
+```
+
+The interactive path creates a separate Android display for Settings. This avoids the intermittent black frames observed when capturing the primary display while scrolling. It requests Vulkan for Android HWUI with `debug.hwui.renderer=skiavk` and restarts Settings so its renderer picks up the property. This property is scoped to the running lab guest and can also affect other apps launched during that boot. The Windows window starts at 960 × 540. Its Android display renders at 640 × 360 and 107 dpi to reduce capture and software encoding time while preserving approximately the same layout. The video stream is capped at 30 fps.
+
+The verifier sets `debug.stagefright.c2inputsurface=-1` to use the Codec2 input surface in the encoder client process. The stock GSI's OMX path calls a legacy vendor service that aborts while loading its graphics mapper. The verifier checks for a decoded frame and for Settings to resume on the display ID reported by scrcpy. Its dedicated ADB server stays active until the window closes.
+
 The Hyper-V smoke test reached the Settings homepage on build `CP41.260831.007.A3` with both `6.6.163-openwsa+` and `6.18.66-openwsa`. On 6.18, a cold boot with fresh test userdata passed `NetBpfLoad`, left `netd` running, and reached `sys.boot_completed=1` with SELinux enforcing. SurfaceFlinger stayed active through the Settings screen capture and reported the NVIDIA D3D11 renderer through ANGLE. A mouse click in the Windows scrcpy window opened Network & internet. ADB confirmed `sys.boot_completed=1` again after returning to the Settings homepage.

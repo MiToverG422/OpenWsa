@@ -99,16 +99,68 @@ def verify(adb, serial, stage, seconds):
         (stage / "settings.png").write_bytes(screenshot)
         print(f"SurfaceFlinger PID {compositor} remained active after capture and diagnostics.", flush=True)
         print("Confirmed sys.boot_completed=1 after opening Settings.", flush=True)
-        print("Guest kernel " + adb(*device, "shell", "uname", "-r").strip(), flush=True)
+        kernel = adb(*device, "shell", "uname", "-r").strip()
+        print(f"Guest kernel {kernel}", flush=True)
         print(adb(*device, "shell", "getprop ro.build.version.sdk_full; getprop ro.build.id; getenforce").strip(),
               flush=True)
         print(adb(*device, "shell", "ls /dev/dri/renderD*").strip(), flush=True)
         renderer = re.search(r"^GLES: .*", display, flags=re.MULTILINE)
         if renderer:
             print(renderer[0], flush=True)
+        return kernel
     finally:
         contents = adb(*device, "logcat", "-b", "all", "-d", timeout=12)
         (stage / "adb-logcat.txt").write_text(contents, encoding="utf-8")
+
+
+def show_settings(adb, serial, stage, scrcpy, env, kernel):
+    # The legacy vendor OMX service cannot load this test guest's graphics mapper.
+    for name, value in (("debug.stagefright.c2inputsurface", "-1"), ("debug.hwui.renderer", "skiavk")):
+        result = adb("-s", serial, "shell", f"setprop {name} {value} && getprop {name}")
+        if result.strip() != value:
+            raise RuntimeError(f"Could not set {name} in the lab guest: {result.strip()}")
+
+    title = f"OpenWsa A17 Settings ({kernel})"
+    log = stage / "scrcpy.log"
+    command = [str(scrcpy), "-s", serial, "--no-audio", "--no-clipboard-autosync",
+               "--hwdec=disabled", "--new-display=640x360/107", "--start-app=+com.android.settings",
+               "--window-width=960", "--window-height=540",
+               "--max-fps=30", "--video-bit-rate=4M", f"--window-title={title}"]
+    with log.open("wb") as output:
+        window = subprocess.Popen(command, cwd=scrcpy.parent, env=env, stdout=output,
+                                  stderr=subprocess.STDOUT,
+                                  creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        try:
+            deadline = time.monotonic() + 30
+            while time.monotonic() < deadline and window.poll() is None:
+                messages = log.read_text(encoding="utf-8", errors="replace")
+                frame = re.search(r"^INFO: Texture: (\d+x\d+)\b", messages, re.MULTILINE)
+                display = re.search(r"New display: [^\n]*\(id=(\d+)\)", messages)
+                if frame and display:
+                    activities = adb("-s", serial, "shell", "dumpsys", "activity", "activities")
+                    sections = re.split(r"^Display #(\d+) [^\n]*$", activities, flags=re.MULTILINE)
+                    by_display = dict(zip(sections[1::2], sections[2::2]))
+                    if re.search(r"^\s*topResumedActivity=[^\n]* com\.android\.settings/",
+                                 by_display.get(display[1], ""), re.MULTILINE):
+                        graphics = adb("-s", serial, "shell", "dumpsys", "gfxinfo", "com.android.settings")
+                        if "Pipeline=Skia (Vulkan)" not in graphics:
+                            time.sleep(0.25)
+                            continue
+                        if adb("-s", serial, "shell", "getprop", "sys.boot_completed").strip() != "1":
+                            raise RuntimeError("The guest lost boot completion while opening its Settings window")
+                        print(f"{title} decoded a {frame[1]} frame with Settings resumed on display "
+                              f"{display[1]} using Skia Vulkan. sys.boot_completed=1", flush=True)
+                        break
+                time.sleep(0.25)
+            else:
+                raise RuntimeError(f"Could not verify the Settings window on its virtual display. See {log}")
+            code = window.wait()
+            if code:
+                raise RuntimeError(f"scrcpy exited with status {code}. See {log}")
+        finally:
+            if window.poll() is None:
+                window.terminate()
+                window.wait(timeout=5)
 
 
 def main():
@@ -116,7 +168,9 @@ def main():
     parser.add_argument("stage", type=Path, help="A17 lab staging directory")
     parser.add_argument("--key", type=Path, required=True, help="Private ADB key for the A17 lab only")
     parser.add_argument("--seconds", type=int, default=120)
+    parser.add_argument("--scrcpy", type=Path, help="Show Settings using this scrcpy executable")
     args = parser.parse_args()
+    scrcpy = args.scrcpy.resolve(strict=True) if args.scrcpy else None
 
     log = args.stage / "hcs-run.log"
     match = ADDRESS.search(log.read_text(encoding="utf-8"))
@@ -126,6 +180,7 @@ def main():
     if not executable:
         parser.error("Android platform-tools adb is required on PATH")
     env = os.environ.copy()
+    env.pop("ADB_SERVER_SOCKET", None)
     env["ADB_VENDOR_KEYS"] = str(args.key.resolve(strict=True))
     env["ANDROID_USER_HOME"] = str(args.key.resolve().parent)
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as reserve:
@@ -144,7 +199,10 @@ def main():
 
     serial = match[1]
     try:
-        verify(adb, serial, args.stage, args.seconds)
+        kernel = verify(adb, serial, args.stage, args.seconds)
+        if scrcpy:
+            mirror_env = {**env, "ADB": executable, "ADB_SERVER_SOCKET": f"tcp:localhost:{port}"}
+            show_settings(adb, serial, args.stage, scrcpy, mirror_env, kernel)
     finally:
         adb("disconnect", serial)
         adb("kill-server")
