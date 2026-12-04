@@ -32,9 +32,14 @@ GMS_PKG_DIR = Path(r"F:\OpenWsaBuild\gms_packages")
 
 SKIP_SUFFIXES = {".pdb", ".tmp", ".bak"}
 SKIP_RELPATHS = {
+    # build_combo_zip generates these entries for every release archive.
+    "install.ps1",
+    "readme.md",
+    "run-install.cmd",
     "tools/sync.log",
 }
 OVERRIDE_KEYS = {"boot.vhdx", "system.vhdx", "product.vhdx", "system_ext.vhdx", "vendor.vhdx"}
+REQUIRED_DATA_DISKS = {"metadata.vhdx", "userdata.vhdx"}
 
 INSTALL_PS1 = r'''#Requires -RunAsAdministrator
 <#
@@ -83,22 +88,39 @@ Set-ItemProperty -Path $unlockKey -Name "AllowDevelopmentWithoutDevLicense" -Typ
 
 # 3. Register MSIX package from extracted folder & seed LocalCache VHDX files if missing
 $manifest = Join-Path $root "AppxManifest.xml"
-if (-not (Test-Path $manifest)) {
+if (-not (Test-Path -LiteralPath $manifest -PathType Leaf)) {
     throw "AppxManifest.xml not found in $root"
 }
 Write-Host "[3/4] Registering OpenWsa package & seeding LocalCache..."
 Add-AppxPackage -Register $manifest -ForceApplicationShutdown
-$pkg = Get-AppxPackage -Name "OpenWsa.AndroidSubsystem" -ErrorAction SilentlyContinue
-if ($pkg) {
-    $localCache = Join-Path $env:LOCALAPPDATA "Packages\$($pkg.PackageFamilyName)\LocalCache"
-    New-Item -ItemType Directory -Force -Path $localCache,(Join-Path $localCache "SharedTemp") | Out-Null
-    foreach ($disk in @("userdata.vhdx", "metadata.vhdx")) {
-        $srcDisk = Join-Path $root $disk
-        $dstDisk = Join-Path $localCache $disk
-        if ((Test-Path $srcDisk) -and -not (Test-Path $dstDisk)) {
-            Copy-Item $srcDisk $dstDisk -Force
-            Write-Host "      Seeded $disk -> LocalCache" -ForegroundColor Cyan
+$pkg = Get-AppxPackage -Name "OpenWsa.AndroidSubsystem" -ErrorAction Stop
+if (-not $pkg.PackageFamilyName) {
+    throw "Could not find the registered OpenWsa package for the current user."
+}
+$localCache = Join-Path $env:LOCALAPPDATA "Packages\$($pkg.PackageFamilyName)\LocalCache"
+New-Item -ItemType Directory -Force -Path $localCache,(Join-Path $localCache "SharedTemp") | Out-Null
+foreach ($disk in @("metadata.vhdx", "userdata.vhdx")) {
+    $dstDisk = Join-Path $localCache $disk
+    if (Test-Path -LiteralPath $dstDisk -PathType Leaf) { continue }
+
+    $srcDisk = Join-Path $root $disk
+    if (-not (Test-Path -LiteralPath $srcDisk -PathType Leaf)) {
+        throw "Missing OpenWsa data disk image: $srcDisk. Extract the complete release archive before installing."
+    }
+
+    # Publish the disk only after the copy finishes. A same-directory move preserves an existing target.
+    $tempDisk = Join-Path $localCache (".$disk." + [guid]::NewGuid().ToString("N") + ".tmp")
+    try {
+        [System.IO.File]::Copy($srcDisk, $tempDisk)
+        try {
+            [System.IO.File]::Move($tempDisk, $dstDisk)
+        } catch [System.IO.IOException] {
+            if (Test-Path -LiteralPath $dstDisk -PathType Leaf) { continue }
+            throw
         }
+        Write-Host "      Seeded $disk -> LocalCache" -ForegroundColor Cyan
+    } finally {
+        if ([System.IO.File]::Exists($tempDisk)) { [System.IO.File]::Delete($tempDisk) }
     }
 }
 Write-Host "      Package registered successfully." -ForegroundColor Green
@@ -151,6 +173,9 @@ def collect_base_files():
             if rel_low in OVERRIDE_KEYS:
                 continue
             entries.append((full, rel))
+    missing_disks = REQUIRED_DATA_DISKS.difference(rel.lower() for _, rel in entries)
+    if missing_disks:
+        raise FileNotFoundError(f"Missing required data disk images in {WSA_BASE}: {', '.join(sorted(missing_disks))}")
     return entries
 
 
