@@ -204,6 +204,7 @@ typedef struct buf_entry {
     uint32_t              bo_handle;
     uint32_t              bo_size;
     void*                 mapped;
+    void*                 encoder_readback;
     uint32_t              lock_count;
     uint64_t              locked_usage;
     int32_t               dataspace;
@@ -395,6 +396,7 @@ static AIMapper_Error m5_freeBuffer(buffer_handle_t buffer) {
         close(removed.handle->fd);
     }
     free(removed.handle);
+    free(removed.encoder_readback);
     return AIMAPPER_ERROR_NONE;
 }
 
@@ -404,6 +406,33 @@ static AIMapper_Error m5_getTransportSize(buffer_handle_t buffer, uint32_t* outN
     *outNumInts = 21u;
     return AIMAPPER_ERROR_NONE;
 }
+
+#ifdef __x86_64__
+static bool is_encoder_read(const wsa_gralloc_handle_t* h, uint64_t cpu_usage) {
+    uint32_t stride = h->stride ? h->stride : h->width;
+    return (h->usage & 0x10000u /* VIDEO_ENCODER */) && !(cpu_usage & 0xf0u) &&
+           (h->format == HAL_PF_RGBA_8888 || h->format == HAL_PF_RGBX_8888) &&
+           h->width && h->height && stride >= h->width &&
+           (uint64_t)stride * h->height <= h->pixelBufSize / 4u;
+}
+
+/* The encoder repeatedly reads RGB components from a Hyper-V MMIO mapping.
+ * Stream each aligned cache line once into ordinary RAM before color conversion.
+ * Android's x86_64 ABI includes SSE4.1. mmap supplies a page-aligned source. */
+__attribute__((target("sse4.1")))
+static void copy_encoder_pixels(buf_entry_t* e) {
+    typedef long long vector128 __attribute__((vector_size(16)));
+    const char* src = e->mapped;
+    char* dst = e->encoder_readback;
+    size_t bytes = e->handle->pixelBufSize;
+    size_t offset = 0;
+    for (; offset + sizeof(vector128) <= bytes; offset += sizeof(vector128)) {
+        vector128 block = __builtin_nontemporal_load((const vector128*)(src + offset));
+        __builtin_memcpy(dst + offset, &block, sizeof(block));
+    }
+    memcpy(dst + offset, src + offset, bytes - offset);
+}
+#endif
 
 static AIMapper_Error m5_lock(
     buffer_handle_t buffer, uint64_t cpuUsage, ARect accessRegion, int acquireFence, void** outData) {
@@ -451,6 +480,21 @@ static AIMapper_Error m5_lock(
 
     if ((cpuUsage & 0x0FULL) != 0ULL) {
         virtgpu_transfer_from_host(drm_fd, bo_handle);
+#ifdef __x86_64__
+        const wsa_gralloc_handle_t* h = (const wsa_gralloc_handle_t*)buffer;
+        if (is_encoder_read(h, cpuUsage)) {
+            pthread_mutex_lock(g_tbl_lock);
+            e = find_entry_locked(buffer);
+            if (e && !(e->locked_usage & 0xf0u) && h->pixelBufSize && h->pixelBufSize <= e->bo_size) {
+                if (!e->encoder_readback && e->lock_count == 1) {
+                    e->encoder_readback = malloc(h->pixelBufSize);
+                    if (e->encoder_readback) copy_encoder_pixels(e);
+                }
+                if (e->encoder_readback) ptr = e->encoder_readback;
+            }
+            pthread_mutex_unlock(g_tbl_lock);
+        }
+#endif
     }
 
     *outData = ptr;
@@ -475,6 +519,8 @@ static AIMapper_Error m5_unlock(buffer_handle_t buffer, int* releaseFence) {
     need_flush = ((e->locked_usage & 0xF0ULL) != 0ULL);
     if (e->lock_count > 0) e->lock_count--;
     if (e->lock_count == 0) {
+        free(e->encoder_readback);
+        e->encoder_readback = NULL;
         e->locked_usage = 0;
         e->handle->lockedUsage = 0;
         e->handle->lockLeft = e->handle->lockTop = e->handle->lockWidth = e->handle->lockHeight = 0;
@@ -514,6 +560,12 @@ static AIMapper_Error m5_rereadLockedBuffer(buffer_handle_t buffer) {
     if (!bo) return AIMAPPER_ERROR_BAD_BUFFER;
 
     virtgpu_transfer_from_host(drm_fd, bo);
+#ifdef __x86_64__
+    pthread_mutex_lock(g_tbl_lock);
+    e = find_entry_locked(buffer);
+    if (e && e->encoder_readback) copy_encoder_pixels(e);
+    pthread_mutex_unlock(g_tbl_lock);
+#endif
     return AIMAPPER_ERROR_NONE;
 }
 

@@ -123,7 +123,8 @@ def show_settings(adb, serial, stage, scrcpy, env, kernel):
     title = f"OpenWsa A17 Settings ({kernel})"
     log = stage / "scrcpy.log"
     command = [str(scrcpy), "-s", serial, "--no-audio", "--no-clipboard-autosync",
-               "--hwdec=disabled", "--new-display=640x360/107", "--start-app=+com.android.settings",
+               "--hwdec=disabled", "--new-display=960x540/160", "--no-downsize-on-error",
+               "--start-app=+com.android.settings",
                "--window-width=960", "--window-height=540",
                "--max-fps=30", "--video-bit-rate=4M", f"--window-title={title}"]
     with log.open("wb") as output:
@@ -136,6 +137,8 @@ def show_settings(adb, serial, stage, scrcpy, env, kernel):
                 messages = log.read_text(encoding="utf-8", errors="replace")
                 frame = re.search(r"^INFO: Texture: (\d+x\d+)\b", messages, re.MULTILINE)
                 display = re.search(r"New display: [^\n]*\(id=(\d+)\)", messages)
+                if frame and frame[1] != "960x540":
+                    raise RuntimeError(f"Expected native 960x540 Settings video, received {frame[1]}")
                 if frame and display:
                     activities = adb("-s", serial, "shell", "dumpsys", "activity", "activities")
                     sections = re.split(r"^Display #(\d+) [^\n]*$", activities, flags=re.MULTILINE)
