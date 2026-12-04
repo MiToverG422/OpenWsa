@@ -1,3 +1,4 @@
+#include "A17Preview.h"
 #include "AppsSyncHost.h"
 #include "BootSplashWindow.h"
 #include "CliDispatch.h"
@@ -325,6 +326,9 @@ int RunSelfTest() {
 
 int WINAPI wWinMain(HINSTANCE /*hInstance*/, HINSTANCE /*hPrevInstance*/, PWSTR /*pCmdLine*/, int /*nCmdShow*/) {
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    const ParsedCli cli = ParseClientCommandLine(GetCommandLineW());
+    if (cli.action == CliAction::A17Preview) return StartA17Preview();
+    if (cli.action == CliAction::A17Display) return ShowA17Display(cli.argument);
     openwsa::i18n::Initialize(GetCommandLineW());
     SetClientLogFileName(L"OpenWsaClient.log");
 
@@ -343,7 +347,6 @@ int WINAPI wWinMain(HINSTANCE /*hInstance*/, HINSTANCE /*hPrevInstance*/, PWSTR 
     }
     g_stopEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
 
-    const ParsedCli cli = ParseClientCommandLine(GetCommandLineW());
     int exitCode = 0;
 
     if (cli.action == CliAction::SelfTest) {

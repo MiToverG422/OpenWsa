@@ -1,4 +1,4 @@
-﻿#include "pch.h"
+#include "pch.h"
 #include "../Common/OpenWsaI18n.h"
 #ifdef max
 #undef max
@@ -21,6 +21,7 @@
 #include <microsoft.ui.xaml.window.h>
 #include <shobjidl.h>
 #include <shellapi.h>
+#include "../Common/A17PreviewLaunch.h"
 #pragma comment(lib, "comctl32.lib")
 #pragma comment(lib, "dwmapi.lib")
 #include <winrt/Microsoft.UI.Composition.SystemBackdrops.h>
@@ -4046,6 +4047,8 @@ namespace
 
 int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR cmdLine, int)
 {
+    if (cmdLine && _wcsicmp(cmdLine, L"--a17-preview") == 0)
+        return openwsa::preview::Launch() ? 0 : 1;
     g_cmdLine = cmdLine ? cmdLine : L"";
     openwsa::i18n::Initialize(g_cmdLine.c_str());
 

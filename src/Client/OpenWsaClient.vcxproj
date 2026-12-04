@@ -103,6 +103,7 @@
   </ItemGroup>
 
   <ItemGroup>
+    <ClCompile Include="A17Preview.cpp" />
     <ClCompile Include="AppsSyncHost.cpp" />
     <ClCompile Include="BootSplashWindow.cpp" />
     <ClCompile Include="CliDispatch.cpp" />

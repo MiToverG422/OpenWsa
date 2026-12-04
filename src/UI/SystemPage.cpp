@@ -1,4 +1,5 @@
-﻿#include "pch.h"
+#include "pch.h"
+#include "../Common/A17PreviewLaunch.h"
 #include "../Common/OpenWsaI18n.h"
 #include "Pages.h"
 #include "UiTheme.h"
@@ -79,6 +80,19 @@ namespace OpenWsaSettings::UI
     {
         Controls::StackPanel root;
         root.Children().Append(MakePageTitleHeader(openwsa::i18n::Tr(L"系统")));
+
+        if (!openwsa::preview::ClientPath().empty())
+        {
+            auto title = MakeTitleText(L"Android 17 Preview");
+            auto start = MakeWsaButton(openwsa::i18n::Tr(L"启动 Android"), kSmallMargin, kSmallMargin);
+            SetAutomation(start, L"Start Android 17 Preview", L"StartA17Preview");
+            start.Click([](auto const&, auto const&) {
+                if (!openwsa::preview::Launch())
+                    ::MessageBoxW(nullptr, L"Could not launch the A17 preview client.", L"OpenWsa", MB_ICONERROR);
+            });
+            root.Children().Append(MakeCard(MakeSettingRow(L"\uE768", title, start, false,
+                Xaml::Thickness{ 0, kSmallMargin, 0, kSmallMargin })));
+        }
 
         // 1. 文件
         {

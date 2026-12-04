@@ -166,7 +166,7 @@ def show_settings(adb, serial, stage, scrcpy, env, kernel):
                 window.wait(timeout=5)
 
 
-def show_primary_settings(adb, command, serial, stage, kernel, frame_log):
+def show_primary_settings(adb, command, serial, stage, kernel, frame_log, native_client=None):
     from desktop_viewer import show_desktop
     from uuid import UUID
 
@@ -190,7 +190,11 @@ def show_primary_settings(adb, command, serial, stage, kernel, frame_log):
     if adb(*device, "getprop sys.boot_completed").strip() != "1":
         raise RuntimeError("Android restarted while opening the direct display")
     print(f"Settings is resumed with Skia Vulkan on {kernel}. sys.boot_completed=1", flush=True)
-    show_desktop(UUID(guest[1]), kernel, command, frame_log)
+    if native_client:
+        from native_viewer import show_native
+        show_native(native_client, UUID(guest[1]), command)
+    else:
+        show_desktop(UUID(guest[1]), kernel, command, frame_log)
 
 
 def main():
@@ -201,6 +205,8 @@ def main():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--direct-display", action="store_true", help="Open the native 120 Hz A17 lab display")
     parser.add_argument("--frame-log", type=Path, help="Log native window frame times and pixel checksums")
+    mode.add_argument("--native-client", type=Path, help="Display the A17 guest in this preview build of WsaClient.exe")
+    parser.add_argument("--magisk-apk", type=Path, help="Provision and verify the Magisk and GMS test profile")
     mode.add_argument("--scrcpy", type=Path, help="Show Settings using this scrcpy executable")
     args = parser.parse_args()
     if args.frame_log and not args.direct_display:
@@ -235,13 +241,40 @@ def main():
     serial = match[1]
     try:
         kernel = verify(adb, serial, args.stage, args.seconds)
-        if args.direct_display:
+        if args.magisk_apk:
+            device = ("-s", serial)
+            if not adb(*device, "shell", "pm path com.topjohnwu.magisk").startswith("package:"):
+                result = adb(*device, "install", "-r", str(args.magisk_apk.resolve(strict=True)), timeout=90)
+                if "Success" not in result:
+                    raise RuntimeError(f"Magisk app install failed: {result}")
+            for package in ("com.google.android.gms", "com.android.vending", "com.topjohnwu.magisk"):
+                result = adb(*device, "shell", "pm", "path", package).strip()
+                if not result.startswith("package:"):
+                    raise RuntimeError(f"Missing package {package}")
+                print(f"{package} installed", flush=True)
+            daemon = adb(*device, "shell", "pidof magiskd").strip()
+            version = adb(*device, "shell", "/debug_ramdisk/magisk -v").strip()
+            if not daemon.isdecimal() or "MAGISK" not in version:
+                raise RuntimeError(f"Magisk daemon check failed: {daemon} {version}")
+            print(f"Magisk daemon PID {daemon}, version {version}", flush=True)
+        if args.direct_display or args.native_client:
             show_primary_settings(adb, [executable, "-P", port, "-s", serial], serial, args.stage, kernel,
-                                  args.frame_log)
+                                  args.frame_log, args.native_client)
         if scrcpy:
             mirror_env = {**env, "ADB": executable, "ADB_SERVER_SOCKET": f"tcp:localhost:{port}"}
             show_settings(adb, serial, args.stage, scrcpy, mirror_env, kernel)
     finally:
+        if args.native_client:
+            console = args.stage / "console.log"
+            offset = console.stat().st_size if console.exists() else 0
+            adb("-s", serial, "shell", "sync; reboot -p", timeout=8)
+            for _ in range(30):
+                if console.exists():
+                    with console.open("rb") as stream:
+                        stream.seek(offset)
+                        if b"powerctl_shutdown_time_ms" in stream.read():
+                            break
+                time.sleep(.5)
         adb("disconnect", serial)
         adb("kill-server")
 

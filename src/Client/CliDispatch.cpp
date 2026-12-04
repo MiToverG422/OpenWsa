@@ -60,6 +60,15 @@ ParsedCli ParseClientArgv(const std::vector<std::wstring>& args) {
             }
             return res;
         }
+        if (_wcsicmp(a.c_str(), L"--a17-preview") == 0) {
+            res.action = CliAction::A17Preview;
+            return res;
+        }
+        if (_wcsicmp(a.c_str(), L"--a17-display") == 0) {
+            res.action = CliAction::A17Display;
+            if (i + 1 < args.size()) res.argument = args[i + 1];
+            return res;
+        }
         if (_wcsicmp(a.c_str(), L"--headless-smoke") == 0) {
             res.action = CliAction::HeadlessSmoke;
             if (i + 1 < args.size() && args[i + 1][0] != L'-' && args[i + 1][0] != L'/') {

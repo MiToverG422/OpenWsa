@@ -20,6 +20,8 @@ enum class CliAction {
     TestBridges,
     StressBridges,
     PreviewSplash,
+    A17Preview,
+    A17Display,
 };
 
 struct ParsedCli {

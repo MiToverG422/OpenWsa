@@ -212,7 +212,7 @@ def start_adb_tunnel(vm_id):
     return server
 
 
-def boot(stage, seconds, adb, gpu_path, direct_display=False):
+def boot(stage, seconds, adb, gpu_path, direct_display=False, stop_event=None, network=False):
     kernel = stage / "kernel"
     initrd = stage / "initrd.img"
     disks = {lun: stage / f"{name}.vhdx" for lun, name in PARTS.items()}
@@ -265,6 +265,7 @@ def boot(stage, seconds, adb, gpu_path, direct_display=False):
             "ServiceTable": {service: {"BindSecurityDescriptor": allowed, "ConnectSecurityDescriptor": allowed}
                              for service in services},
         }}
+    remove_endpoint = None
     grants = []
     vm = handle()
     created = False
@@ -275,6 +276,11 @@ def boot(stage, seconds, adb, gpu_path, direct_display=False):
     reader = threading.Thread(target=read_console, args=(pipe, stage / "console.log"), daemon=True)
     reader.start()
     try:
+        if network:
+            from preview_network import create_endpoint
+            endpoint, remove_endpoint = create_endpoint(vm_id)
+            config["VirtualMachine"]["Devices"]["NetworkAdapters"] = {
+                endpoint: {"EndpointId": endpoint, "InstanceId": endpoint}}
         print(f"Creating isolated HCS VM {vm_id}", flush=True)
         for path in files:
             verify(hcs_grant(vm_id, str(path)), f"Granting VM access to {path.name}")
@@ -295,7 +301,18 @@ def boot(stage, seconds, adb, gpu_path, direct_display=False):
             gpu.connect(vm, vm_id)
         if adb:
             tunnel = start_adb_tunnel(vm_id)
-        time.sleep(seconds)
+        if stop_event:
+            open_event = bind(kernel32, "OpenEventW", handle, w.DWORD, w.BOOL, pstr)
+            wait = bind(kernel32, "WaitForSingleObject", w.DWORD, handle, w.DWORD)
+            event = open_event(0x00100000, False, stop_event)
+            if not event:
+                raise c.WinError(c.get_last_error())
+            try:
+                wait(event, 0xffffffff)
+            finally:
+                close_handle(event)
+        else:
+            time.sleep(seconds)
     finally:
         if tunnel:
             tunnel.shutdown()
@@ -318,8 +335,12 @@ def boot(stage, seconds, adb, gpu_path, direct_display=False):
         if vm:
             hcs_close(vm)
         close_handle(pipe)
-        for path in grants:
-            hcs_revoke(vm_id, str(path))
+        try:
+            if remove_endpoint:
+                remove_endpoint()
+        finally:
+            for path in grants:
+                hcs_revoke(vm_id, str(path))
 
 
 def main():
@@ -331,6 +352,8 @@ def main():
     parser.add_argument("--gpu", type=Path, help="Use the isolated Virtio GPU/gfxstream host DLL")
     parser.add_argument("--save-log", action="store_true")
     parser.add_argument("--direct-display", action="store_true", help="Publish 120 Hz primary display frames for the native lab viewer")
+    parser.add_argument("--stop-event", help="Wait for the preview launcher to close its window")
+    parser.add_argument("--network", action="store_true", help="Attach a dedicated Default Switch endpoint")
     arguments = parser.parse_args()
     if arguments.direct_display and not (arguments.gpu and arguments.adb):
         parser.error("--direct-display requires --gpu and --adb")
@@ -345,13 +368,13 @@ def main():
         with (stage / "hcs-run.log").open("w", encoding="utf-8") as log:
             with contextlib.redirect_stdout(log), contextlib.redirect_stderr(log):
                 try:
-                    boot(stage, arguments.seconds, arguments.adb, gpu, arguments.direct_display)
+                    boot(stage, arguments.seconds, arguments.adb, gpu, arguments.direct_display, arguments.stop_event, arguments.network)
                 except (OSError, ValueError) as error:
                     print(error, flush=True)
                     return 1
                 print("HCS trial finished", flush=True)
         return 0
-    boot(stage, arguments.seconds, arguments.adb, gpu, arguments.direct_display)
+    boot(stage, arguments.seconds, arguments.adb, gpu, arguments.direct_display, arguments.stop_event, arguments.network)
     return 0
 
 
