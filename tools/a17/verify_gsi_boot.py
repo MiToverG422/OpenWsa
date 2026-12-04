@@ -126,7 +126,7 @@ def show_settings(adb, serial, stage, scrcpy, env, kernel):
                "--hwdec=disabled", "--new-display=960x540/160", "--no-downsize-on-error",
                "--start-app=+com.android.settings",
                "--window-width=960", "--window-height=540",
-               "--max-fps=30", "--video-bit-rate=4M", f"--window-title={title}"]
+               "--max-fps=60", "--video-bit-rate=4M", f"--window-title={title}"]
     with log.open("wb") as output:
         window = subprocess.Popen(command, cwd=scrcpy.parent, env=env, stdout=output,
                                   stderr=subprocess.STDOUT,
