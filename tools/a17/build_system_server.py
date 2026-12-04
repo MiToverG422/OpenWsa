@@ -19,6 +19,10 @@ def build(android_jar, d8, output):
         subprocess.run([*javac, "-cp", android_jar, "-d", stubs, *inputs], check=True)
         inputs = [p for p in (root / "src").rglob("*.java") if p.name != "WsaDisplayAreaPolicyProvider.java"]
         inputs.extend((root / "a17/src").rglob("*.java"))
+        inputs.append(root.parents[2] / "android" / "WsaBridge.java")
+        input_sources = root.parents[2] / "OpenWsaSystemUI/com/android/systemui/openwsa"
+        inputs.extend(input_sources / filename for filename in
+                      ("OpenWsaInputHandler.java", "OpenWsaProto.java", "OpenWsaVsockChannel.java"))
         subprocess.run([*javac, "-cp", os.pathsep.join(map(str, [stubs, android_jar])),
                         "-d", classes, *inputs], check=True)
         jar = work / "service.jar"

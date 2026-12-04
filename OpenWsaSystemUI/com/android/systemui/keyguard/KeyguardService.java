@@ -12,6 +12,9 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
+import android.os.Parcel;
+import android.os.Process;
+import android.os.RemoteException;
 import android.os.UserHandle;
 import android.util.Slog;
 import android.view.IWindowManager;
@@ -21,13 +24,14 @@ import com.android.internal.policy.IKeyguardDismissCallback;
 import com.android.internal.policy.IKeyguardDrawnCallback;
 import com.android.internal.policy.IKeyguardExitCallback;
 import com.android.internal.policy.IKeyguardService;
+import com.android.internal.policy.KeyguardState;
 import com.android.internal.policy.IKeyguardStateCallback;
 import com.android.internal.widget.LockPatternUtils;
 
 import java.util.concurrent.CopyOnWriteArrayList;
 
 /**
- * Native Android 15 KeyguardService for OpenWSA desktop multi-window environment.
+ * Native Android 17 KeyguardService for OpenWSA desktop multi-window environment.
  *
  * Behavior:
  *  - Reads real credential state from Android LockPatternUtils (PIN / Pattern / Password).
@@ -70,14 +74,14 @@ public class KeyguardService extends Service {
     public static boolean isDeviceSecure(Context ctx) {
         Context c = (ctx != null) ? ctx : sAppContext;
         if (c == null) {
-            return false;
+            return true;
         }
         try {
             LockPatternUtils lpu = new LockPatternUtils(c);
             return lpu.isSecure(0);
         } catch (Throwable t) {
             Slog.w(TAG, "isDeviceSecure query failed: " + t.getMessage());
-            return false;
+            return true;
         }
     }
 
@@ -249,7 +253,15 @@ public class KeyguardService extends Service {
 
     private final IKeyguardService.Stub mBinder = new IKeyguardService.Stub() {
         @Override
-        public void setOccluded(boolean isOccluded, boolean animate) {
+        public boolean onTransact(int code, Parcel data, Parcel reply, int flags) throws RemoteException {
+            if (Binder.getCallingUid() != Process.SYSTEM_UID) {
+                enforceCallingOrSelfPermission("android.permission.CONTROL_KEYGUARD", "KeyguardService");
+            }
+            return super.onTransact(code, data, reply, flags);
+        }
+
+        @Override
+        public void setOccluded(boolean isOccluded) {
             // Handled via OpenWsaKeyguardActivity showWhenLocked window
         }
 
@@ -329,7 +341,7 @@ public class KeyguardService extends Service {
         }
 
         @Override
-        public void onScreenTurningOn(IKeyguardDrawnCallback callback) {
+        public void onScreenTurningOn(int reason, IKeyguardDrawnCallback callback) {
             syncStateNow("onScreenTurningOn");
             if (callback != null) {
                 try {
@@ -337,6 +349,19 @@ public class KeyguardService extends Service {
                 } catch (Throwable e) {
                     Slog.w(TAG, "onScreenTurningOn onDrawn failed", e);
                 }
+            }
+        }
+
+        @Override
+        public void restoreKeyguardState(KeyguardState state, IKeyguardStateCallback monitor,
+                                         IKeyguardDrawnCallback drawn, boolean pendingLock, Bundle options) {
+            if (pendingLock) {
+                lockNow(KeyguardService.this, "restore_timeout");
+            }
+            syncStateNow("restoreKeyguardState");
+            addStateMonitorCallback(monitor);
+            if (drawn != null) {
+                onScreenTurningOn(IKeyguardService.SCREEN_TURNING_ON_REASON_UNKNOWN, drawn);
             }
         }
 

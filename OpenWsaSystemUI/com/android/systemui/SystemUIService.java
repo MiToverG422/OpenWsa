@@ -10,7 +10,7 @@ import java.io.FileDescriptor;
 import java.io.PrintWriter;
 
 /**
- * Main SystemUIService started by Android 15 system_server at boot.
+ * Main SystemUIService started by system_server at boot.
  */
 public class SystemUIService extends Service {
     private static final String TAG = "OpenWsaSystemUIService";
@@ -37,7 +37,7 @@ public class SystemUIService extends Service {
 
     @Override
     protected void dump(FileDescriptor fd, PrintWriter pw, String[] args) {
-        pw.println("OpenWsaSystemUI (Android 15 API 35, clean desktop core)");
+        pw.println("OpenWsaSystemUI Android " + android.os.Build.VERSION.RELEASE);
         pw.println("  PSS KB: " + Debug.getPss());
         SystemUIApplication app = (SystemUIApplication) getApplication();
         if (app != null && app.getThemeController() != null) {

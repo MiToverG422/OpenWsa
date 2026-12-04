@@ -287,9 +287,10 @@ bool VirtualDisplayManager::OnShellTaskEvent(
             ignoredTasks_.insert(taskId);
             return false;
         }
-        if (ignoredTasks_.find(taskId) != ignoredTasks_.end()) {
-            return false;
-        }
+        // A boot placeholder can be replaced by the real Activity in the same task.
+        // Keep unlabelled updates ignored until Android supplies that new identity.
+        if (packageName.empty() && ignoredTasks_.contains(taskId)) return false;
+        if (!packageName.empty()) ignoredTasks_.erase(taskId);
         // Reject ghost resurrections: when a virtual display is unplugged on close, Android briefly
         // bounces the dying task back to Display 0 with empty packageName / 1920x1080 bounds.
         if (packageName.empty()) {

@@ -97,14 +97,15 @@ bool SendFramed(SOCKET s, const std::vector<uint8_t>& payload) noexcept {
     return SendExact(s, pkt.data(), pkt.size());
 }
 
-bool SendFramedReusable(SOCKET s, const std::vector<uint8_t>& payload, std::vector<uint8_t>& pkt) noexcept {
+bool SendFramedReusable(SOCKET s, const std::vector<uint8_t>& payload, std::vector<uint8_t>& pkt,
+                        const std::function<bool(const std::vector<uint8_t>&)>& serial = {}) noexcept {
     const uint32_t len = static_cast<uint32_t>(payload.size());
     pkt.resize(sizeof(len) + payload.size());
     std::memcpy(pkt.data(), &len, sizeof(len));
     if (!payload.empty()) {
         std::memcpy(pkt.data() + sizeof(len), payload.data(), payload.size());
     }
-    return SendExact(s, pkt.data(), pkt.size());
+    return serial ? serial(pkt) : SendExact(s, pkt.data(), pkt.size());
 }
 
 using AvSetMmThreadCharacteristicsWFn = HANDLE(WINAPI*)(LPCWSTR, LPDWORD);
@@ -495,7 +496,7 @@ bool RcmServer::Start(const GUID& vmId) noexcept {
         return false;
     }
 
-    if (!BindHvListener(kGuestRcmDefaultPort, rcmListener_)) {
+    if (!BindHvListener(kGuestRcmDefaultPort, rcmListener_) && !serialInput_) {
         Stop();
         return false;
     }
@@ -503,7 +504,9 @@ bool RcmServer::Start(const GUID& vmId) noexcept {
     BindHvListener(kGuestGskControlPort, gskListener_);
     BindHvListener(kGuestGskGpuPort, gskGpuListener_);
 
-    rcmThread_ = std::thread([this]() { RcmAcceptLoop(rcmListener_, "RCM_35002"); });
+    if (rcmListener_ != INVALID_SOCKET) {
+        rcmThread_ = std::thread([this]() { RcmAcceptLoop(rcmListener_, "RCM_35002"); });
+    }
     if (rcmSecondaryListener_ != INVALID_SOCKET) {
         rcmSecondaryThread_ = std::thread([this]() { RcmAcceptLoop(rcmSecondaryListener_, "RCM_35034"); });
     }
@@ -2361,7 +2364,7 @@ bool RcmServer::SendKeyboardInput(int32_t taskId, uint32_t vk, bool down, uint32
     }
     const uint8_t modMask = SnapshotModifierMask();
     // Route keyboard events through Android's native C++ /dev/uinput channel when ready.
-    if (nativeTouchscreenReady_.load(std::memory_order_acquire)) {
+    if (!serialInput_ && nativeTouchscreenReady_.load(std::memory_order_acquire)) {
         {
             std::lock_guard lock(nativeInputQueueMutex_);
             QueuedNativeInputEvent nev{};
@@ -2398,7 +2401,7 @@ bool RcmServer::SendTouchInputDirect(
     float y,
     float pressure) noexcept {
     const SOCKET s = userInputSockAtomic_.load(std::memory_order_acquire);
-    if (s == INVALID_SOCKET || stop_.load(std::memory_order_acquire)) {
+    if ((!serialInput_ && s == INVALID_SOCKET) || stop_.load(std::memory_order_acquire)) {
         return false;
     }
 
@@ -2433,14 +2436,14 @@ bool RcmServer::SendTouchInputDirect(
 
     const uint64_t cid = nextCallId_.fetch_add(1, std::memory_order_relaxed);
     BuildApiCallInto(callBuf, cid, uiMsg);
-    RecordInputCallStart(cid, false);
+    if (!serialInput_) RecordInputCallStart(cid, false);
     std::lock_guard sendLock(userInputSendMutex_);
-    return SendFramedReusable(s, callBuf, pktBuf);
+    return SendFramedReusable(s, callBuf, pktBuf, serialInput_);
 }
 
 bool RcmServer::SendTouchFrameDirect(const TouchFrame& frame) noexcept {
     const SOCKET s = userInputSockAtomic_.load(std::memory_order_acquire);
-    if (s == INVALID_SOCKET || stop_.load(std::memory_order_acquire) || frame.pointerCount == 0u) {
+    if ((!serialInput_ && s == INVALID_SOCKET) || stop_.load(std::memory_order_acquire) || frame.pointerCount == 0u) {
         return false;
     }
 
@@ -2501,9 +2504,9 @@ bool RcmServer::SendTouchFrameDirect(const TouchFrame& frame) noexcept {
 
     const uint64_t cid = nextCallId_.fetch_add(1, std::memory_order_relaxed);
     BuildApiCallInto(callBuf, cid, uiMsg);
-    RecordInputCallStart(cid, false);
+    if (!serialInput_) RecordInputCallStart(cid, false);
     std::lock_guard sendLock(userInputSendMutex_);
-    return SendFramedReusable(s, callBuf, pktBuf);
+    return SendFramedReusable(s, callBuf, pktBuf, serialInput_);
 }
 
 bool RcmServer::SendMouseInputDirect(
@@ -2518,7 +2521,7 @@ bool RcmServer::SendMouseInputDirect(
     float hScroll,
     uint8_t modMask) noexcept {
     const SOCKET s = userInputSockAtomic_.load(std::memory_order_acquire);
-    if (s == INVALID_SOCKET || stop_.load(std::memory_order_acquire)) {
+    if ((!serialInput_ && s == INVALID_SOCKET) || stop_.load(std::memory_order_acquire)) {
         return false;
     }
 
@@ -2605,10 +2608,10 @@ bool RcmServer::SendMouseInputDirect(
     AppendTagBytes(uiMsg, 2, mouse);
     const uint64_t cid = nextCallId_.fetch_add(1, std::memory_order_relaxed);
     BuildApiCallInto(callBuf, cid, uiMsg);
-    RecordInputCallStart(cid, false);
+    if (!serialInput_) RecordInputCallStart(cid, false);
     lastSentMouseStream_ = true;
     std::lock_guard sendLock(userInputSendMutex_);
-    return SendFramedReusable(s, callBuf, pktBuf);
+    return SendFramedReusable(s, callBuf, pktBuf, serialInput_);
 }
 
 bool RcmServer::SendKeyboardInputDirect(
@@ -2618,11 +2621,9 @@ bool RcmServer::SendKeyboardInputDirect(
     uint32_t scanCode,
     uint8_t modMask) noexcept {
     const SOCKET s = userInputSockAtomic_.load(std::memory_order_acquire);
-    if (s == INVALID_SOCKET || stop_.load(std::memory_order_acquire)) {
+    if ((!serialInput_ && s == INVALID_SOCKET) || stop_.load(std::memory_order_acquire)) {
         return false;
     }
-
-    (void)taskId;
 
     thread_local std::vector<uint8_t> modKeys;
     thread_local std::vector<uint8_t> key;
@@ -2638,16 +2639,18 @@ bool RcmServer::SendKeyboardInputDirect(
     AppendTagBytes(key, 3, modKeys);
     AppendTagVarint(key, 4, 1); // repeat_count = 1
     AppendTagVarint(key, 5, scanCode);
-    // Intentionally omit field 6 (target_task_id) on legacy Java KeyboardMessage fallback as well,
-    // avoiding synchronous ActivityManager.moveTaskToFront() stalls on every keystroke.
+    if (serialInput_) {
+        if (taskId <= 2) return false;
+        AppendTagVarint(key, 6, static_cast<uint32_t>(taskId));
+    }
 
     AppendTagVarint(uiMsg, 1, 3); // KeyboardMessage
     AppendTagBytes(uiMsg, 4, key);
     const uint64_t cid = nextCallId_.fetch_add(1, std::memory_order_relaxed);
     BuildApiCallInto(callBuf, cid, uiMsg);
-    RecordInputCallStart(cid, false);
+    if (!serialInput_) RecordInputCallStart(cid, false);
     std::lock_guard sendLock(userInputSendMutex_);
-    return SendFramedReusable(s, callBuf, pktBuf);
+    return SendFramedReusable(s, callBuf, pktBuf, serialInput_);
 }
 
 bool RcmServer::SelfTestInputPath() noexcept {

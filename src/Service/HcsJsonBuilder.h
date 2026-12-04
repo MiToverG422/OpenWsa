@@ -25,6 +25,7 @@ struct HcsCreateVmSpec {
     uint64_t highMmioGapMb = 26626;
     std::wstring hostingProcessNameSuffix = L"WSA";
     std::wstring hvc0PipePath;
+    std::wstring a17ControlPipe, a17InputPipe;
     std::wstring hvSocketDefaultBindSddl;
     std::wstring hvSocketDefaultConnectSddl;
     std::vector<HcsHvSocketServiceEntry> hvSocketServices;

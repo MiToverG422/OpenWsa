@@ -47,6 +47,7 @@ extern int    setsockopt(int fd, int level, int optname, const void* optval, soc
 extern ssize_t recv(int fd, void* buf, size_t len, int flags);
 extern ssize_t send(int fd, const void* buf, size_t len, int flags);
 extern int    close(int fd);
+extern int    shutdown(int fd, int how);
 
 #define LOG_TAG "OpenWsaVsockJni"
 #define LOGI(...) __android_log_print(4, LOG_TAG, __VA_ARGS__)
@@ -145,7 +146,14 @@ static int open_rcm_channel(const char* name) {
     struct timeval tv;
     tv.tv_sec = 5; tv.tv_usec = 0;
     setsockopt(lfd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
-    int ch = accept(lfd, NULL, NULL);
+    struct sockaddr_vm peer = {0};
+    socklen_t peer_len = sizeof(peer);
+    int ch = accept(lfd, &peer, &peer_len);
+    if (ch >= 0 && (peer_len < sizeof(peer) || peer.svm_family != AF_VSOCK ||
+                    peer.svm_cid != VMADDR_CID_HOST)) {
+        close(ch);
+        ch = -1;
+    }
     close(lfd);
     if (ch >= 0) {
         LOGI("Opened direct AF_VSOCK channel '%s' fd=%d", name, ch);
@@ -206,6 +214,13 @@ jboolean Java_com_android_systemui_openwsa_OpenWsaVsockChannel_nativeWriteFrame(
     int rc = write_all(fd, buf, (size_t)len + 4u);
     free(buf);
     return (rc == 0) ? 1 : 0;
+}
+
+__attribute__((visibility("default")))
+void Java_com_android_systemui_openwsa_OpenWsaVsockChannel_nativeShutdown(
+    JNIEnv* env, jclass clazz, jint fd) {
+    (void)env; (void)clazz;
+    if (fd >= 0) shutdown(fd, 2 /* SHUT_RDWR */);
 }
 
 __attribute__((visibility("default")))

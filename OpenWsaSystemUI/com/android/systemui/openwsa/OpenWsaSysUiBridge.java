@@ -97,10 +97,7 @@ public final class OpenWsaSysUiBridge implements OpenWsaVolumeController.Listene
     }
 
     public void start() {
-        Thread server = new Thread(this::serverLoop, "OpenWsaSysUiBridgeServer");
-        server.setDaemon(true);
-        server.start();
-
+        // Only the AF_VSOCK channels carry host commands on Android 17.
         initMediaWatcher();
         initPrivacyWatcher();
         initAirplaneWatcher();

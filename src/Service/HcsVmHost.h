@@ -2,6 +2,7 @@
 
 #include "HcnNetworkManager.h"
 #include "HcsJsonBuilder.h"
+#include "A17SerialPort.h"
 #include "HdvDeviceHost.h"
 #include "IVmRuntimeHost.h"
 #include "VirtioFsEngine.h"
@@ -87,6 +88,7 @@ private:
         bool hasEndpoint = false;
         std::vector<std::wstring> grantedFiles;
         HANDLE hvc0Pipe = INVALID_HANDLE_VALUE;
+        A17SerialPort a17Control, a17Input;
         HANDLE hvc0StopEvent = nullptr;
         std::thread hvc0Thread;
         HANDLE hostProcessHandle = nullptr;

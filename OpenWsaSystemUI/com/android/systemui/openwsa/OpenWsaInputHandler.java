@@ -30,6 +30,8 @@ public final class OpenWsaInputHandler {
     private final DisplayManager mDisplayManager;
     private final InputManager mInputManager;
     private final OpenWsaVsockChannel mChannel;
+    private final boolean mHostRelay;
+    private final java.util.function.IntUnaryOperator mTaskDisplay;
 
     // Maps 64-bit physical wsaDisplayId -> Android logical displayId
     private final ConcurrentHashMap<Long, Integer> mDispMap = new ConcurrentHashMap<>();
@@ -41,8 +43,16 @@ public final class OpenWsaInputHandler {
     private Method mSetDisplayIdMethod;
     private Method mSetActionButtonMethod;
     private Method mGetAddressMethod;
+    private Method mGetUniqueIdMethod;
+    private Method mKeyDisplayMethod;
 
     public OpenWsaInputHandler(Context context) {
+        this(context, null);
+    }
+
+    public OpenWsaInputHandler(Context context, java.util.function.IntUnaryOperator taskDisplay) {
+        mTaskDisplay = taskDisplay;
+        mHostRelay = taskDisplay != null;
         mContext = context;
         mDisplayManager = (DisplayManager) context.getSystemService(Context.DISPLAY_SERVICE);
         mInputManager = (InputManager) context.getSystemService(Context.INPUT_SERVICE);
@@ -56,10 +66,10 @@ public final class OpenWsaInputHandler {
                 public void onDisplayChanged(int displayId) { refreshDisplayMap(); }
                 public void onDisplayConnected(int displayId) { refreshDisplayMap(); }
                 public void onDisplayDisconnected(int displayId) { refreshDisplayMap(); }
-            }, null);
+            }, mHostRelay ? new android.os.Handler(context.getMainLooper()) : null);
         }
 
-        mChannel = new OpenWsaVsockChannel("UserInput", new OpenWsaVsockChannel.MessageListener() {
+        mChannel = mHostRelay ? null : new OpenWsaVsockChannel("UserInput", new OpenWsaVsockChannel.MessageListener() {
             @Override
             public void onConnected(OpenWsaVsockChannel ch) {
                 Slog.i(TAG, "Connected direct AF_VSOCK channel 'UserInput' (mouse/touch/wheel active)");
@@ -68,17 +78,18 @@ public final class OpenWsaInputHandler {
 
             @Override
             public void onMessage(OpenWsaVsockChannel ch, OpenWsaProto.ApiMsg msg) {
-                handleUserInput(ch, msg);
+                byte[] reply = handleUserInput(msg);
+                if (reply != null) ch.sendReply(msg.callId, 0, reply);
             }
         });
     }
 
     public void start() {
-        mChannel.start();
+        if (mChannel != null) mChannel.start();
     }
 
     public void stop() {
-        mChannel.stop();
+        if (mChannel != null) mChannel.stop();
     }
 
     private void initReflection() {
@@ -98,6 +109,12 @@ public final class OpenWsaInputHandler {
         try {
             mGetAddressMethod = Display.class.getMethod("getAddress");
         } catch (Throwable ignored) {}
+        if (mHostRelay) {
+            try {
+                mGetUniqueIdMethod = Display.class.getMethod("getUniqueId");
+                mKeyDisplayMethod = KeyEvent.class.getMethod("setDisplayId", int.class);
+            } catch (NoSuchMethodException ignored) {}
+        }
     }
 
     public void refreshDisplayMap() {
@@ -119,6 +136,14 @@ public final class OpenWsaInputHandler {
     }
 
     public long extractPhysicalDisplayId(Display d) {
+        if (d != null && mGetUniqueIdMethod != null) {
+            try {
+                String unique = (String) mGetUniqueIdMethod.invoke(d);
+                if (unique != null && unique.startsWith("local:")) {
+                    return Long.parseUnsignedLong(unique.substring(6));
+                }
+            } catch (ReflectiveOperationException | NumberFormatException ignored) {}
+        }
         if (d == null || mGetAddressMethod == null) return 0L;
         try {
             Object addr = mGetAddressMethod.invoke(d);
@@ -134,6 +159,12 @@ public final class OpenWsaInputHandler {
     }
 
     public int resolveAndroidDisplayId(long wsaDispId) {
+        if (mHostRelay) {
+            // Only dispatch pointer events to the physical display assigned to this app.
+            Integer id = mDispMap.get(wsaDispId);
+            Display target = id == null || mDisplayManager == null ? null : mDisplayManager.getDisplay(id);
+            return target != null && id > 0 && extractPhysicalDisplayId(target) == wsaDispId ? id : -1;
+        }
         if (wsaDispId == 0L || wsaDispId == 100L) return Display.DEFAULT_DISPLAY;
         Integer cached = mDispMap.get(wsaDispId);
         if (cached != null) return cached;
@@ -148,9 +179,14 @@ public final class OpenWsaInputHandler {
 
     private void inject(android.view.InputEvent ev, int androidDisplayId) {
         if (ev == null || mInputManager == null || mInjectMethod == null) return;
+        if (mHostRelay && ev instanceof MotionEvent && (androidDisplayId <= 0 || mSetDisplayIdMethod == null)) return;
         try {
             if (ev instanceof MotionEvent && mSetDisplayIdMethod != null) {
                 mSetDisplayIdMethod.invoke(ev, androidDisplayId);
+            }
+            if (mHostRelay && ev instanceof KeyEvent) {
+                if (mKeyDisplayMethod == null || androidDisplayId < 0) return;
+                mKeyDisplayMethod.invoke(ev, androidDisplayId);
             }
             mInjectMethod.invoke(mInputManager, ev, INJECT_MODE_ASYNC);
         } catch (Throwable t) {
@@ -158,8 +194,8 @@ public final class OpenWsaInputHandler {
         }
     }
 
-    private void handleUserInput(OpenWsaVsockChannel ch, OpenWsaProto.ApiMsg msg) {
-        if (msg.isReply || msg.payload == null) return;
+    public byte[] handleUserInput(OpenWsaProto.ApiMsg msg) {
+        if (msg.isReply || msg.payload == null) return null;
         List<OpenWsaProto.Field> fields = OpenWsaProto.parse(msg.payload);
         int msgType = (int) OpenWsaProto.getVarint(fields, 1, 0);
 
@@ -178,8 +214,7 @@ public final class OpenWsaInputHandler {
             Slog.w(TAG, "handleUserInput err type=" + msgType, t);
         }
 
-        byte[] rep = new OpenWsaProto.Writer().tagVarint(1, msgType).toByteArray();
-        ch.sendReply(msg.callId, 0, rep);
+        return new OpenWsaProto.Writer().tagVarint(1, msgType).toByteArray();
     }
 
     private static int parseMetaState(byte[] modBytes) {
@@ -403,7 +438,10 @@ public final class OpenWsaInputHandler {
         long now = SystemClock.uptimeMillis();
         KeyEvent kev = new KeyEvent(now, now, down ? KeyEvent.ACTION_DOWN : KeyEvent.ACTION_UP,
                 keyCode, 0, meta, 0, 0, 0, InputDevice.SOURCE_KEYBOARD);
-        inject(kev, Display.DEFAULT_DISPLAY);
+        int display = mHostRelay
+                ? mTaskDisplay.applyAsInt((int) OpenWsaProto.getVarint(f, 6, -1))
+                : Display.DEFAULT_DISPLAY;
+        inject(kev, display);
     }
 
     private static float getFloat(List<OpenWsaProto.Field> fields, int fn, float defVal) {

@@ -1,6 +1,17 @@
 #include "VmHostSession.h"
 #include "../Common/HostTimeZone.h"
 #include "../Common/OpenWsaPackagePaths.h"
+#ifdef OPENWSA_A17_NATIVE
+#include "../Common/A17SerialPorts.h"
+#include <roapi.h>
+#include <winrt/Windows.Data.Json.h>
+#include <winrt/Windows.Foundation.Collections.h>
+#include <charconv>
+#include <cmath>
+#include <limits>
+#include <unordered_map>
+#pragma comment(lib, "windowsapp.lib")
+#endif
 
 #include <ShlObj.h>
 #include <algorithm>
@@ -80,7 +91,8 @@ struct ScopedBstr final {
     operator const wchar_t*() const noexcept { return value; }
 };
 
-bool QueryWsaBridgeLine(uint16_t port, const std::string& command, std::string& outLine, uint32_t timeoutMs = 2000u) noexcept {
+bool QueryWsaBridgeLine(uint16_t port, const std::string& command, std::string& outLine,
+                        uint32_t timeoutMs = 2000u, size_t maxResponse = 4096u) noexcept {
     outLine.clear();
     if (command.empty()) {
         return false;
@@ -115,21 +127,18 @@ bool QueryWsaBridgeLine(uint16_t port, const std::string& command, std::string& 
         sent += static_cast<size_t>(n);
     }
 
-    char ch = 0;
-    while (outLine.size() < 4096u) {
-        const int n = recv(s, &ch, 1, 0);
-        if (n <= 0) {
-            break;
-        }
-        if (ch == '\n') {
-            break;
-        }
-        if (ch != '\r') {
-            outLine.push_back(ch);
-        }
+    char chunk[4096];
+    bool complete = false;
+    while (!complete && outLine.size() <= maxResponse) {
+        const int n = recv(s, chunk, sizeof(chunk), 0);
+        if (n <= 0) break;
+        const char* newline = std::find(chunk, chunk + n, '\n');
+        outLine.append(chunk, static_cast<size_t>(newline - chunk));
+        complete = newline != chunk + n;
     }
     closesocket(s);
-    return !outLine.empty();
+    if (!outLine.empty() && outLine.back() == '\r') outLine.pop_back();
+    return complete && !outLine.empty() && outLine.size() <= maxResponse;
 }
 
 DWORD ReadRegDwordOrDefault(const wchar_t* name, DWORD fallback) noexcept {
@@ -394,13 +403,26 @@ HRESULT VmHostSession::Start(const ClientVmConfig& cfg, ExitCallback onExited) n
             rcmServer_.SendKeyboardInput(taskId, vk, down, scanCode);
         };
         cbs.onFocus = [this](int32_t taskId, bool focused) {
+#ifdef OPENWSA_A17_NATIVE
+            if (focused) {
+                std::string reply;
+                QueryWsaBridgeLine(kDefaultHostBridgePort, "TASK_FOCUS " + std::to_string(taskId), reply, 500u);
+            }
+#else
             rcmServer_.SendWindowFocus(taskId, focused);
+#endif
             if (focused) {
                 virtualDisplays_.OnTaskFocused(taskId);
             }
         };
         cbs.onCloseTask = [this](int32_t taskId) {
+#ifdef OPENWSA_A17_NATIVE
+            std::string reply;
+            if (!QueryWsaBridgeLine(kDefaultHostBridgePort, "TASK_CLOSE " + std::to_string(taskId), reply, 1000u)
+                || reply.rfind("OK ", 0) != 0) return;
+#else
             rcmServer_.SendRemoveWindow(taskId, false);
+#endif
             virtualDisplays_.OnTaskClosed(taskId);
         };
         cbs.onResizeTask = [this](
@@ -630,6 +652,11 @@ HRESULT VmHostSession::Start(const ClientVmConfig& cfg, ExitCallback onExited) n
                 return virtualDisplays_.GetBoundTaskForHwcDisplay(hwcDispId);
             });
     }
+#ifdef OPENWSA_A17_NATIVE
+    const bool bridgeProxyOk = serialBroker_.Start(common::BuildA17SerialPipeName(vmId_, false),
+        common::BuildA17SerialPipeName(vmId_, true), kDefaultHostBridgePort);
+    rcmServer_.SetSerialInput([this](const std::vector<uint8_t>& packet) { return serialBroker_.SendInput(packet); });
+#endif
     const bool rcmOk = rcmServer_.Start(vmId_);
 
     const HostNetworkBridgePolicy bridgePolicy = HostWifiBridge::LoadBridgePolicy();
@@ -646,8 +673,10 @@ HRESULT VmHostSession::Start(const ClientVmConfig& cfg, ExitCallback onExited) n
         wifiOk ? L"OK" : L"OFF",
         bridgePolicy.mirrorHostWifiEnabled ? 1u : 0u,
         bridgePolicy.bidirectionalLanBridgeEnabled ? 1u : 0u);
+#ifndef OPENWSA_A17_NATIVE
     const bool bridgeProxyOk = bridgeProxy_.Start(
         vmId_, kDefaultHostBridgePort, kGuestBridgeVsockPort);
+#endif
     if (developerMode_) {
         const bool proxyOk = adbProxy_.Start(vmId_, adbPort_, kGuestAdbVsockPort);
         LogClientMessage(
@@ -712,6 +741,7 @@ HRESULT VmHostSession::Shutdown() noexcept {
         running_.store(false, std::memory_order_release);
         wifiBridge_.Stop();
         btBridge_.Stop();
+        serialBroker_.Stop();
         bridgeProxy_.Stop();
         adbProxy_.Stop();
         rcmServer_.Stop();
@@ -1045,7 +1075,115 @@ bool VmHostSession::RunSingleBridgeAppsSync() noexcept {
     return count > 0;
 }
 
+#ifdef OPENWSA_A17_NATIVE
+namespace {
+struct GuestWindowTask {
+    std::string package;
+    std::wstring title;
+    int32_t display, left, top, right, bottom;
+    uint64_t physicalDisplay;
+    bool visible;
+    bool operator==(const GuestWindowTask&) const = default;
+};
+using WindowTasks = std::unordered_map<int32_t, GuestWindowTask>;
+
+bool ReadGuestWindowTasks(WindowTasks& tasks) noexcept {
+    using namespace winrt::Windows::Data::Json;
+    std::string reply;
+    if (!QueryWsaBridgeLine(kDefaultHostBridgePort, "TASKS", reply, 2500, 256 * 1024) ||
+        reply.rfind("TASKS ", 0) != 0) return false;
+    try {
+        const auto array = JsonArray::Parse(winrt::to_hstring(reply.substr(6)));
+        WindowTasks parsed;
+        for (const auto& value : array) {
+            const auto obj = value.GetObject();
+            auto integer = [&](const wchar_t* key) {
+                const double n = obj.GetNamedNumber(key);
+                if (!std::isfinite(n) || std::trunc(n) != n || n < INT32_MIN || n > INT32_MAX)
+                    throw winrt::hresult_invalid_argument{};
+                return static_cast<int32_t>(n);
+            };
+            GuestWindowTask row{};
+            const int32_t id = integer(L"taskId");
+            row.package = winrt::to_string(obj.GetNamedString(L"packageName"));
+            row.title = obj.GetNamedString(L"title");
+            row.display = integer(L"displayId");
+            row.left = integer(L"left");
+            row.top = integer(L"top");
+            row.right = integer(L"right");
+            row.bottom = integer(L"bottom");
+            row.visible = obj.GetNamedBoolean(L"visible");
+            const auto phys = winrt::to_string(obj.GetNamedString(L"physicalDisplayId"));
+            const auto result = std::from_chars(phys.data(), phys.data() + phys.size(), row.physicalDisplay);
+            if (id <= 0 || row.package.empty() || result.ec != std::errc{} ||
+                result.ptr != phys.data() + phys.size() || !parsed.emplace(id, std::move(row)).second)
+                return false;
+        }
+        tasks.swap(parsed);
+        return true;
+    } catch (...) {
+        return false;
+    }
+}
+} // namespace
+#endif
+
 void VmHostSession::BridgeAppsSyncThreadMain() noexcept {
+    auto configureNetwork = [this]() {
+        std::string command;
+        {
+            std::lock_guard lock(mutex_);
+            if (guestIp_.empty() || hostIp_.empty()) return false;
+            // Both addresses come from the HCN endpoint and contain only ASCII digits and dots.
+            auto ipv4 = [](const std::wstring& address) {
+                std::string result;
+                for (wchar_t ch : address) result.push_back(static_cast<char>(ch));
+                return result;
+            };
+            command = "NETCFG " + ipv4(guestIp_) + " " + std::to_string(prefixLength_) +
+                " " + ipv4(hostIp_) + (localNetworkAccessEnabled_ ? " 0" : " 1");
+        }
+        std::string reply;
+        const bool received = QueryWsaBridgeLine(kDefaultHostBridgePort, command, reply, 3000u);
+        LogClientMessage(L"BridgeAppsSync: %hs -> %hs", command.c_str(), reply.c_str());
+        return received && reply.rfind("OK NETCFG ", 0) == 0;
+    };
+#ifdef OPENWSA_A17_NATIVE
+    const HRESULT apartment = RoInitialize(RO_INIT_MULTITHREADED);
+    WindowTasks knownTasks;
+    ULONGLONG reconcileAt = 0;
+    auto syncTasks = [&]() {
+        WindowTasks tasks;
+        if (!ReadGuestWindowTasks(tasks)) return false;
+        bool pendingPrimary = false;
+        for (const auto& [id, t] : tasks) {
+            if (t.display == 0 && t.physicalDisplay) rcmServer_.SetPrimaryWsaDisplayId(t.physicalDisplay);
+        }
+        for (const auto& [id, t] : tasks) {
+            auto prev = knownTasks.find(id);
+            const bool needsDisplay = t.display == 0 && !virtualDisplays_.GetTaskVirtualDisplayId(id);
+            pendingPrimary |= needsDisplay;
+            if (prev != knownTasks.end() && prev->second == t && !(t.visible && needsDisplay)) continue;
+            if (prev == knownTasks.end() || prev->second.visible != t.visible || prev->second.display != t.display)
+                LogClientMessage(L"A17 task %d pkg=%hs visible=%d display=%d physical=%llu",
+                    id, t.package.c_str(), t.visible, t.display, static_cast<unsigned long long>(t.physicalDisplay));
+            const bool managed = virtualDisplays_.OnShellTaskEvent(id, t.physicalDisplay,
+                t.left, t.top, t.right, t.bottom, t.title, t.package, t.visible);
+            if (!managed && displaySink_) displaySink_->CreateOrUpdateTaskWindow(id, t.physicalDisplay,
+                t.left, t.top, t.right, t.bottom, t.title, t.package, t.visible);
+        }
+        for (const auto& [id, t] : knownTasks) {
+            if (tasks.contains(id)) continue;
+            virtualDisplays_.OnTaskClosed(id);
+            if (displaySink_) displaySink_->DestroyTaskWindow(id);
+        }
+        knownTasks.swap(tasks);
+        // Stock keyguard can uncover an existing task without a stack-change callback.
+        // Stop reconciliation as soon as the visible tasks have their dedicated displays.
+        reconcileAt = pendingPrimary ? GetTickCount64() + 3000 : 0;
+        return true;
+    };
+#endif
     // Give Android a moment to finish booting WsaBridge, then subscribe to SUB for zero-polling APPS_CHANGED events.
     while (!bridgeSyncStop_.load(std::memory_order_acquire) && running_.load(std::memory_order_acquire)) {
         SOCKET s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
@@ -1079,7 +1217,19 @@ void VmHostSession::BridgeAppsSyncThreadMain() noexcept {
         std::string buf;
         char chunk[512];
         bool subConfirmed = false;
+#ifdef OPENWSA_A17_NATIVE
+        bool refreshTasks = false;
+        unsigned networkAttempts = 0;
+        ULONGLONG nextNetworkAttempt = 0;
+#endif
         while (!bridgeSyncStop_.load(std::memory_order_acquire) && running_.load(std::memory_order_acquire)) {
+#ifdef OPENWSA_A17_NATIVE
+            if (subConfirmed && networkAttempts < 8 && GetTickCount64() >= nextNetworkAttempt) {
+                ++networkAttempts;
+                if (configureNetwork()) networkAttempts = 8;
+                nextNetworkAttempt = GetTickCount64() + 1000ULL * networkAttempts;
+            }
+#endif
             const int n = recv(s, chunk, static_cast<int>(sizeof(chunk)), 0);
             if (n > 0) {
                 buf.append(chunk, static_cast<size_t>(n));
@@ -1091,6 +1241,9 @@ void VmHostSession::BridgeAppsSyncThreadMain() noexcept {
                     if (line == "OK SUB") {
                         subConfirmed = true;
                         bridgeSubConfirmed_.store(true, std::memory_order_release);
+#ifdef OPENWSA_A17_NATIVE
+                        refreshTasks = true;
+#endif
                         // NOTE: Initial boot theme sync is already applied pre-launch (~t+14s, before any app opens)
                         // by WsaClient's ClientSysUiBridge -> OpenWsaSystemUI (FabricatedOverlay + UiModeManager).
                         // Skipping a redundant second VD_THEME push here (~t+34s) prevents post-boot UI flicker
@@ -1098,7 +1251,7 @@ void VmHostSession::BridgeAppsSyncThreadMain() noexcept {
                         // Sync Windows host IANA timezone AND static HCN NAT IPv4 config immediately via WsaBridge.
                         // Pushing NETCFG through system_server's EthernetManager guarantees Android 15 eth0 gets
                         // its exact HCN-allocated IPv4/gateway/DNS on every boot (even right after Factory Reset).
-                        std::thread([this]() {
+                        std::thread([this, configureNetwork]() {
                             if (bridgeSyncStop_.load(std::memory_order_acquire) ||
                                 !running_.load(std::memory_order_acquire)) {
                                 return;
@@ -1111,34 +1264,9 @@ void VmHostSession::BridgeAppsSyncThreadMain() noexcept {
                                 LogClientMessage(L"BridgeAppsSync: VD_TIMEZONE %hs -> ok=%u reply='%hs'",
                                     hostTz.c_str(), tzOk ? 1u : 0u, tzReply.c_str());
                             }
-                            std::wstring gIp;
-                            std::wstring hIp;
-                            uint32_t pfx = 20;
-                            bool allowLan = false;
-                            {
-                                std::lock_guard lock(mutex_);
-                                gIp = guestIp_;
-                                hIp = hostIp_;
-                                pfx = prefixLength_;
-                                allowLan = localNetworkAccessEnabled_;
-                            }
-                            if (!gIp.empty() && !hIp.empty()) {
-                                auto toAscii = [](const std::wstring& w) {
-                                    std::string s;
-                                    s.reserve(w.size());
-                                    for (wchar_t c : w) {
-                                        if (c >= 0x20 && c < 0x7F) s.push_back(static_cast<char>(c));
-                                    }
-                                    return s;
-                                };
-                                const std::string netCmd = "NETCFG " + toAscii(gIp) + " " +
-                                    std::to_string(pfx) + " " + toAscii(hIp) + (allowLan ? " 0" : " 1");
-                                std::string netReply;
-                                const bool netOk = QueryWsaBridgeLine(
-                                    kDefaultHostBridgePort, netCmd, netReply, 3000u);
-                                LogClientMessage(L"BridgeAppsSync: %hs -> ok=%u reply='%hs'",
-                                    netCmd.c_str(), netOk ? 1u : 0u, netReply.c_str());
-                            }
+#ifndef OPENWSA_A17_NATIVE
+                            configureNetwork();
+#endif
                         }).detach();
                         // Defer initial Start Menu shortcut/icon bulk sync by 12s so it never competes
                         // with Android 15 + GMS cold-boot CPU burst while the user opens their first app!
@@ -1152,16 +1280,27 @@ void VmHostSession::BridgeAppsSyncThreadMain() noexcept {
                                 RunSingleBridgeAppsSync();
                             }
                         }).detach();
+#ifdef OPENWSA_A17_NATIVE
+                    } else if (line == "TASKS_CHANGED" && subConfirmed) {
+                        refreshTasks = true;
+#endif
                     } else if (line == "APPS_CHANGED") {
                         LogClientMessage(L"BridgeAppsSync: received APPS_CHANGED, syncing OpenWsaApps & icons...");
                         RunSingleBridgeAppsSync();
                     }
                 }
+#ifdef OPENWSA_A17_NATIVE
+                if (refreshTasks) refreshTasks = !syncTasks();
+#endif
             } else if (n == 0) {
                 break;
             } else {
                 const int err = WSAGetLastError();
                 if (err == WSAETIMEDOUT) {
+#ifdef OPENWSA_A17_NATIVE
+                    if (refreshTasks || (subConfirmed && reconcileAt && GetTickCount64() >= reconcileAt))
+                        refreshTasks = !syncTasks();
+#endif
                     continue; // periodic wake to check bridgeSyncStop_
                 }
                 break;
@@ -1173,6 +1312,9 @@ void VmHostSession::BridgeAppsSyncThreadMain() noexcept {
             Sleep(subConfirmed ? 1000 : 1500);
         }
     }
+#ifdef OPENWSA_A17_NATIVE
+    if (SUCCEEDED(apartment)) RoUninitialize();
+#endif
 }
 
 void VmHostSession::StartBootSplashWatcher() noexcept {
@@ -1431,6 +1573,7 @@ void VmHostSession::HandleMachineExited() noexcept {
         running_.store(false, std::memory_order_release);
         wifiBridge_.Stop();
         btBridge_.Stop();
+        serialBroker_.Stop();
         bridgeProxy_.Stop();
         adbProxy_.Stop();
         rcmServer_.Stop();

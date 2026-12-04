@@ -104,6 +104,35 @@ public final class WsaBridge {
     private static ContentResolver sResolver;
     private static Handler sMainHandler;
     private static boolean sStarted;
+    private static volatile NativeTasks sNativeTasks;
+
+    public interface NativeTasks {
+        String snapshot() throws Exception;
+        boolean control(int taskId, boolean close) throws Exception;
+        int displayForVisibleTask(int taskId) throws Exception;
+    }
+
+    public static void setNativeTasks(NativeTasks tasks) {
+        sNativeTasks = tasks;
+    }
+
+    static int displayForVisibleTask(int taskId) {
+        NativeTasks tasks = sNativeTasks;
+        if (taskId <= 2 || tasks == null) return -1;
+        try {
+            return tasks.displayForVisibleTask(taskId);
+        } catch (Exception unavailable) {
+            return -1;
+        }
+    }
+
+    public static void notifyNativeTasksChanged() {
+        BROADCAST.execute(() -> {
+            for (Client client : CLIENTS) {
+                if (client.nativeRelay && client.subscribed) client.sendEvent("TASKS_CHANGED");
+            }
+        });
+    }
 
     private static final Runnable NOTIFY_APPS_TASK = () ->
             BROADCAST.execute(() -> broadcastLine("APPS_CHANGED"));
@@ -111,7 +140,15 @@ public final class WsaBridge {
     private WsaBridge() {
     }
 
+    public static void startNative(Context context) {
+        start(context, true);
+    }
+
     public static void start(Context context) {
+        start(context, false);
+    }
+
+    private static void start(Context context, boolean nativeRelay) {
         if (context == null) {
             return;
         }
@@ -127,7 +164,7 @@ public final class WsaBridge {
             sResolver = resolver;
             sStarted = true;
         }
-        initBridge(context, resolver);
+        initBridge(context, resolver, nativeRelay);
     }
 
     public static void start(ContentResolver resolver) {
@@ -141,22 +178,23 @@ public final class WsaBridge {
             sResolver = resolver;
             sStarted = true;
         }
-        initBridge(null, resolver);
+        initBridge(null, resolver, false);
     }
 
-    private static void initBridge(Context context, ContentResolver resolver) {
-        Thread server = new Thread(WsaBridge::serverLoop, "WsaBridgeServer");
+    private static void initBridge(Context context, ContentResolver resolver, boolean nativeRelay) {
+        Thread server = new Thread(nativeRelay ? WsaBridge::nativeServerLoop : WsaBridge::serverLoop, "WsaBridgeServer");
         server.setDaemon(true);
         server.start();
 
-        Thread discovery = new Thread(WsaBridge::discoveryLoop, "WsaBridgeDiscovery");
-        discovery.setDaemon(true);
-        discovery.start();
+        if (!nativeRelay) {
+            Thread discovery = new Thread(WsaBridge::discoveryLoop, "WsaBridgeDiscovery");
+            discovery.setDaemon(true);
+            discovery.start();
 
-        Thread networkGuard = new Thread(WsaBridge::networkGuardLoop, "WsaBridgeNetworkGuard");
-        networkGuard.setDaemon(true);
-        networkGuard.start();
-
+            Thread networkGuard = new Thread(WsaBridge::networkGuardLoop, "WsaBridgeNetworkGuard");
+            networkGuard.setDaemon(true);
+            networkGuard.start();
+        }
         sMainHandler = new Handler(Looper.getMainLooper());
         // Desktop WSA must never let Android's 15-30s default screen_off_timeout put displays to sleep
         // (ColorFade BLAST + NOT_VISIBLE freezes rendering and breaks touch after Factory Reset!).
@@ -193,6 +231,34 @@ public final class WsaBridge {
                 context.registerReceiver(pkgReceiver, filter, null, sMainHandler);
             } catch (Throwable ignored) {
             }
+        }
+    }
+
+    static android.os.ParcelFileDescriptor openNativePort(String path) throws Exception {
+        android.os.ParcelFileDescriptor port = android.os.ParcelFileDescriptor.open(
+                new java.io.File(path), android.os.ParcelFileDescriptor.MODE_READ_WRITE);
+        try {
+            if (!android.system.OsConstants.S_ISCHR(android.system.Os.fstat(port.getFileDescriptor()).st_mode)) {
+                throw new java.io.IOException("Expected a virtio serial character device at " + path);
+            }
+            return port;
+        } catch (Exception error) {
+            port.close();
+            throw error;
+        }
+    }
+
+    private static void nativeServerLoop() {
+        while (true) {
+            try (android.os.ParcelFileDescriptor port = openNativePort("/dev/vport0p1")) {
+                Client client = new Client(port, new java.io.FileInputStream(port.getFileDescriptor()),
+                        new java.io.FileOutputStream(port.getFileDescriptor()), true);
+                CLIENTS.add(client);
+                client.run();
+            } catch (Exception error) {
+                Log.w(TAG, "Unable to open the OpenWsa control port", error);
+            }
+            SystemClock.sleep(1000);
         }
     }
 
@@ -274,7 +340,7 @@ public final class WsaBridge {
     private static void broadcastLine(String line) {
         for (Client c : CLIENTS) {
             if (c.subscribed) {
-                c.send(line);
+                c.sendEvent(line);
             }
         }
     }
@@ -815,7 +881,24 @@ public final class WsaBridge {
         }
     }
 
-    private static String launchApp(String pkg) {
+    private static void dismissSwipeKeyguardAfterLaunch(boolean nativeRelay) {
+        if (!nativeRelay) return;
+        try {
+            android.app.KeyguardManager keyguard = sContext.getSystemService(android.app.KeyguardManager.class);
+            if (keyguard == null || !keyguard.isKeyguardLocked() || keyguard.isDeviceSecure()
+                    || keyguard.isKeyguardSecure()) return;
+            // The stock SystemUI owns the dismissal and rechecks its current credential state.
+            Object wm = Class.forName("android.view.WindowManagerGlobal")
+                    .getMethod("getWindowManagerService").invoke(null);
+            Class.forName("android.view.IWindowManager").getMethod("dismissKeyguard",
+                    Class.forName("com.android.internal.policy.IKeyguardDismissCallback"), CharSequence.class)
+                    .invoke(wm, null, null);
+        } catch (ReflectiveOperationException | RuntimeException error) {
+            Log.w(TAG, "Unable to dismiss swipe keyguard after app launch", error);
+        }
+    }
+
+    private static String launchApp(String pkg, boolean nativeRelay) {
         if (sContext == null || pkg.isEmpty()) {
             return "ERR ARGS";
         }
@@ -828,6 +911,7 @@ public final class WsaBridge {
             }
             intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
             sContext.startActivity(intent);
+            dismissSwipeKeyguardAfterLaunch(nativeRelay);
             return "OK LAUNCH " + pkg;
         } catch (Throwable t) {
             return "ERR LAUNCH " + t.getClass().getSimpleName();
@@ -999,7 +1083,7 @@ public final class WsaBridge {
         }
     }
 
-    private static String vdLaunchOnDisplay(String pkg, int displayId) {
+    private static String vdLaunchOnDisplay(String pkg, int displayId, boolean nativeRelay) {
         if (sContext == null || pkg.isEmpty() || displayId <= 0) {
             return "ERR ARGS";
         }
@@ -1023,6 +1107,7 @@ public final class WsaBridge {
             }
             Bundle bundle = opts.toBundle();
             sContext.startActivity(intent, bundle);
+            dismissSwipeKeyguardAfterLaunch(nativeRelay);
             return "OK VD_LAUNCH " + pkg + " " + displayId;
         } catch (Throwable t) {
             Log.w(TAG, "VD_LAUNCH failed pkg=" + pkg + " disp=" + displayId, t);
@@ -1150,7 +1235,48 @@ public final class WsaBridge {
         }
     }
 
-    private static String vdSetNetConfig(String iface, String guestIp, int prefixLen, String gatewayIp, boolean isolated) {
+    private static String configureNetwork(String command, boolean nativePort) {
+        String[] fields = command.split("\\s+");
+        if (fields.length != 4 && fields.length != 5) return "ERR ARGS";
+        try {
+            int prefix = Integer.parseInt(fields[2]);
+            boolean isolated = fields.length == 5 && ("1".equals(fields[4]) || "true".equalsIgnoreCase(fields[4]));
+            if (nativePort) {
+                if (prefix < 1 || prefix > 32 || (fields.length == 5 && !isolated
+                        && !"0".equals(fields[4]) && !"false".equalsIgnoreCase(fields[4]))) return "ERR ARGS";
+                InetAddress ip = android.net.InetAddresses.parseNumericAddress(fields[1]);
+                InetAddress gateway = android.net.InetAddresses.parseNumericAddress(fields[3]);
+                if (!(ip instanceof java.net.Inet4Address) || !(gateway instanceof java.net.Inet4Address)
+                        || ip.isAnyLocalAddress() || gateway.isAnyLocalAddress() || ip.isLoopbackAddress()
+                        || gateway.isLoopbackAddress() || ip.isMulticastAddress() || gateway.isMulticastAddress()
+                        || ip.equals(gateway)) return "ERR ARGS";
+                int host = java.nio.ByteBuffer.wrap(ip.getAddress()).getInt();
+                int router = java.nio.ByteBuffer.wrap(gateway.getAddress()).getInt();
+                int mask = -1 << (32 - prefix);
+                if (((host ^ router) & mask) != 0 || (prefix < 31 &&
+                        ((host & ~mask) == 0 || (host & ~mask) == ~mask ||
+                         (router & ~mask) == 0 || (router & ~mask) == ~mask))) return "ERR ARGS";
+            }
+            return vdSetNetConfig("eth0", fields[1], prefix, fields[3], isolated, nativePort);
+        } catch (IllegalArgumentException e) {
+            return "ERR ARGS";
+        }
+    }
+
+    private static boolean ethernetConfigured(String iface, InetAddress ip, int prefix, InetAddress gateway) {
+        ConnectivityManager cm = sContext.getSystemService(ConnectivityManager.class);
+        if (cm == null) return false;
+        for (Network network : cm.getAllNetworks()) {
+            LinkProperties props = cm.getLinkProperties(network);
+            if (props != null && iface.equals(props.getInterfaceName()) && !props.getDnsServers().isEmpty()
+                    && props.getLinkAddresses().stream().anyMatch(a -> ip.equals(a.getAddress()) && a.getPrefixLength() == prefix)
+                    && props.getRoutes().stream().anyMatch(r -> r.isDefaultRoute() && gateway.equals(r.getGateway()))) return true;
+        }
+        return false;
+    }
+
+    private static String vdSetNetConfig(String iface, String guestIp, int prefixLen, String gatewayIp,
+                                         boolean isolated, boolean nativePort) {
         if (sContext == null || iface == null || iface.isEmpty()
                 || guestIp == null || guestIp.isEmpty()
                 || gatewayIp == null || gatewayIp.isEmpty()
@@ -1165,6 +1291,11 @@ public final class WsaBridge {
             }
             InetAddress ipAddr = InetAddress.getByName(guestIp);
             InetAddress gwAddr = InetAddress.getByName(gatewayIp);
+            String success = "OK NETCFG " + iface + " " + guestIp + "/" + prefixLen
+                    + " gw=" + gatewayIp + " isolated=" + (isolated ? 1 : 0);
+            boolean samePolicy = isolated == sLanIsolated && guestIp.equals(sExpectedGuestIp)
+                    && iface.equals(sIsolatedIface);
+            if (nativePort && samePolicy && ethernetConfigured(iface, ipAddr, prefixLen, gwAddr)) return success;
 
             // Build LinkAddress(InetAddress, int) or LinkAddress(String)
             Class<?> linkAddrCls = Class.forName("android.net.LinkAddress");
@@ -1230,7 +1361,7 @@ public final class WsaBridge {
             sLanIsolated = isolated;
             sExpectedGuestIp = guestIp;
             sIsolatedIface = iface;
-            if (isolated) {
+            if (isolated && (!nativePort || !samePolicy)) {
                 // Install kernel LAN-isolation routes in netd for all private LAN subnets
                 // (paired with Windows WFP host-side blocking of gateway non-DNS ports) so Android
                 // apps cannot reach host LAN IPs or other LAN devices while keeping public internet open.
@@ -1240,10 +1371,17 @@ public final class WsaBridge {
                 fwThread.start();
             }
 
+            if (nativePort) {
+                // EthernetManager applies the request asynchronously. Allow the host to retry during boot.
+                for (int i = 0; i < 5; i++) {
+                    if (ethernetConfigured(iface, ipAddr, prefixLen, gwAddr)) return success;
+                    SystemClock.sleep(100);
+                }
+                return "ERR NETCFG PENDING";
+            }
             Log.i(TAG, "NETCFG applied static IP " + guestIp + "/" + prefixLen
                     + " gw=" + gatewayIp + " on " + iface + " isolated=" + isolated);
-            return "OK NETCFG " + iface + " " + guestIp + "/" + prefixLen
-                    + " gw=" + gatewayIp + " isolated=" + (isolated ? 1 : 0);
+            return success;
         } catch (Throwable t) {
             Throwable cause = (t.getCause() != null) ? t.getCause() : t;
             Log.w(TAG, "NETCFG failed", cause);
@@ -1594,20 +1732,38 @@ public final class WsaBridge {
     }
 
     private static final class Client {
-        private final Socket socket;
+        private final java.io.Closeable socket;
+        private final boolean nativeRelay;
         private final BufferedReader in;
         private final PrintWriter out;
+        private long requestId;
         volatile boolean subscribed;
 
         Client(Socket socket) throws Exception {
-            this.socket = socket;
-            this.in = new BufferedReader(new InputStreamReader(socket.getInputStream(), StandardCharsets.UTF_8));
-            this.out = new PrintWriter(new OutputStreamWriter(socket.getOutputStream(), StandardCharsets.UTF_8), true);
+            this(socket, socket.getInputStream(), socket.getOutputStream(), false);
         }
 
-        synchronized void send(String line) {
+        Client(java.io.Closeable socket, java.io.InputStream input, java.io.OutputStream output,
+                boolean nativeRelay) {
+            this.socket = socket;
+            this.nativeRelay = nativeRelay;
+            this.subscribed = nativeRelay;
+            this.in = new BufferedReader(new InputStreamReader(input, StandardCharsets.UTF_8));
+            this.out = new PrintWriter(new OutputStreamWriter(output, StandardCharsets.UTF_8), true);
+        }
+
+        void send(String line) {
+            writeLine(requestId, line);
+        }
+
+        void sendEvent(String line) {
+            writeLine(0, line);
+        }
+
+        private synchronized void writeLine(long id, String line) {
             try {
-                out.println(line);
+                out.println(nativeRelay ? id + " " + line : line);
+                if (nativeRelay && out.checkError()) close();
             } catch (Throwable t) {
                 close();
             }
@@ -1625,6 +1781,17 @@ public final class WsaBridge {
             try {
                 String line;
                 while ((line = in.readLine()) != null) {
+                    if (nativeRelay) {
+                        int split = line.indexOf(' ');
+                        if (split < 1 || split > 18 || line.length() > 8192) continue;
+                        try {
+                            requestId = Long.parseLong(line.substring(0, split));
+                        } catch (NumberFormatException invalidId) {
+                            continue;
+                        }
+                        if (requestId <= 0) continue;
+                        line = line.substring(split + 1);
+                    }
                     String cmd = line.trim();
                     if (cmd.isEmpty()) {
                         continue;
@@ -1637,6 +1804,24 @@ public final class WsaBridge {
                         subscribed = true;
                         send("OK SUB");
                         send(state());
+                    } else if (nativeRelay && ("TASKS".equals(cmd) || cmd.startsWith("TASK_FOCUS ")
+                            || cmd.startsWith("TASK_CLOSE "))) {
+                        NativeTasks tasks = sNativeTasks;
+                        if (tasks == null) {
+                            send("ERR TASK_MONITOR_UNAVAILABLE");
+                        } else {
+                            try {
+                                if ("TASKS".equals(cmd)) {
+                                    send("TASKS " + tasks.snapshot());
+                                } else {
+                                    int taskId = Integer.parseInt(cmd.substring(cmd.indexOf(' ') + 1));
+                                    send(tasks.control(taskId, cmd.startsWith("TASK_CLOSE "))
+                                            ? "OK " + cmd : "ERR TASK_NOT_FOUND");
+                                }
+                            } catch (Exception e) {
+                                send("ERR TASKS " + e.getClass().getSimpleName());
+                            }
+                        }
                     } else if ("APPS".equals(cmd)) {
                         send(listAppsJson(true));
                     } else if ("APPS NOICON".equals(cmd)) {
@@ -1648,7 +1833,7 @@ public final class WsaBridge {
                     } else if ("DEV_SETTINGS".equals(cmd)) {
                         send(openDevSettings());
                     } else if (cmd.startsWith("LAUNCH ")) {
-                        send(launchApp(cmd.substring(7).trim()));
+                        send(launchApp(cmd.substring(7).trim(), nativeRelay));
                     } else if (cmd.startsWith("VD_FIND ")) {
                         try {
                             send(vdFindDisplay(Integer.parseInt(cmd.substring(8).trim())));
@@ -1683,7 +1868,7 @@ public final class WsaBridge {
                         String[] p = cmd.split("\\s+");
                         if (p.length == 3) {
                             try {
-                                send(vdLaunchOnDisplay(p[1], Integer.parseInt(p[2])));
+                                send(vdLaunchOnDisplay(p[1], Integer.parseInt(p[2]), nativeRelay));
                             } catch (Throwable t) {
                                 send("ERR ARGS");
                             }
@@ -1702,6 +1887,13 @@ public final class WsaBridge {
                         } else {
                             send("ERR ARGS");
                         }
+                    } else if ("QUIT".equals(cmd)) {
+                        send("OK BYE");
+                        if (!nativeRelay) break;
+                    } else if (cmd.startsWith("NETCFG ")) {
+                        send(configureNetwork(cmd, nativeRelay));
+                    } else if (nativeRelay) {
+                        send("ERR CMD");
                     } else if (cmd.startsWith("VD_THEME ")) {
                         String[] p = cmd.split("\\s+");
                         if (p.length == 3) {
@@ -1712,29 +1904,8 @@ public final class WsaBridge {
                         }
                     } else if (cmd.startsWith("VD_TIMEZONE ")) {
                         send(vdSetTimeZone(cmd.substring(12).trim()));
-                    } else if (cmd.startsWith("NETCFG ")) {
-                        String[] p = cmd.split("\\s+");
-                        if (p.length == 4) {
-                            try {
-                                send(vdSetNetConfig("eth0", p[1], Integer.parseInt(p[2]), p[3], false));
-                            } catch (Throwable t) {
-                                send("ERR ARGS");
-                            }
-                        } else if (p.length == 5) {
-                            try {
-                                boolean iso = "1".equals(p[4]) || "true".equalsIgnoreCase(p[4]);
-                                send(vdSetNetConfig("eth0", p[1], Integer.parseInt(p[2]), p[3], iso));
-                            } catch (Throwable t) {
-                                send("ERR ARGS");
-                            }
-                        } else {
-                            send("ERR ARGS");
-                        }
                     } else if ("LANISO".equals(cmd)) {
                         send("OK LANISO " + sLastLanIsoStatus);
-                    } else if ("QUIT".equals(cmd)) {
-                        send("OK BYE");
-                        break;
                     } else if ("NETFIX".equals(cmd)) {
                         send(netFix(false));
                     } else if (cmd.startsWith("SET ")) {

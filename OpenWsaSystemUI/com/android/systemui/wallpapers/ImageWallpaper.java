@@ -16,10 +16,6 @@ public class ImageWallpaper extends WallpaperService {
     }
 
     private final class SolidEngine extends Engine {
-        SolidEngine() {
-            super(ImageWallpaper.this);
-        }
-
         @Override
         public void onSurfaceCreated(SurfaceHolder holder) {
             super.onSurfaceCreated(holder);

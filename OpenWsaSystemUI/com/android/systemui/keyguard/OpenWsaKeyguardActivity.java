@@ -1123,7 +1123,7 @@ public class OpenWsaKeyguardActivity extends Activity {
             }
             return;
         }
-        if (resp != null && resp.getResponseCode() == VerifyCredentialResponse.RESPONSE_OK) {
+        if (resp != null && resp.isMatched()) {
             mUnlocked = true;
             if (mLockPatternView != null) {
                 mLockPatternView.setDisplayMode(LockPatternView.DisplayMode.Correct);
@@ -1138,19 +1138,14 @@ public class OpenWsaKeyguardActivity extends Activity {
             return;
         }
 
-        try {
+        if (resp != null && resp.isCredCertainlyIncorrect()) {
             mLockPatternUtils.reportFailedPasswordAttempt(0);
-        } catch (Throwable ignored) {
         }
-        int timeoutMs = (resp != null) ? resp.getTimeout() : 0;
-        if (timeoutMs > 0) {
-            try {
-                mLockoutDeadlineMs = mLockPatternUtils.setLockoutAttemptDeadline(0, timeoutMs);
-            } catch (Throwable ignored) {
-                mLockoutDeadlineMs = SystemClock.elapsedRealtime() + timeoutMs;
-            }
-        } else {
-            checkExistingLockout();
+        checkExistingLockout();
+        if (resp != null && resp.hasTimeout()) {
+            java.time.Duration timeout = resp.getTimeout();
+            mLockoutDeadlineMs = Math.max(mLockoutDeadlineMs, SystemClock.elapsedRealtime() + timeout.toMillis());
+            mLockPatternUtils.reportPasswordLockout(timeout, 0);
         }
 
         if (mCredentialType == CRED_PIN) {
@@ -1196,7 +1191,7 @@ public class OpenWsaKeyguardActivity extends Activity {
 
     private void checkExistingLockout() {
         try {
-            long deadline = mLockPatternUtils.getLockoutAttemptDeadline(0);
+            long deadline = mLockPatternUtils.getLockoutEndTime(0).toMillis();
             if (deadline > SystemClock.elapsedRealtime()) {
                 mLockoutDeadlineMs = deadline;
                 setInputEnabled(false);

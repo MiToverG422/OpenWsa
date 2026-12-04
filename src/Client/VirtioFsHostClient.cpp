@@ -1,5 +1,6 @@
 #include "VirtioFsHostClient.h"
 #include "VmHostSession.h"
+#include "WsaClientInterfaces.h"
 #include "../Common/VirtioFsPipeProtocol.h"
 #include "../Service/WslCoreAbi.h"
 

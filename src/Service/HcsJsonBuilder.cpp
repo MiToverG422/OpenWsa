@@ -172,7 +172,14 @@ std::wstring HcsJsonBuilder::BuildCreateSystemJson(const HcsCreateVmSpec& spec) 
     if (!spec.hvc0PipePath.empty()) {
         j += L"\"VirtioSerial\":{\"Ports\":{\"0\":{\"NamedPipe\":\"";
         j += EscapeJsonString(spec.hvc0PipePath);
-        j += L"\",\"Name\":\"hvc0\",\"ConsoleSupport\":true}}}";
+        j += L"\",\"Name\":\"hvc0\",\"ConsoleSupport\":true}";
+        if (!spec.a17ControlPipe.empty() && !spec.a17InputPipe.empty()) {
+            j += L",\"1\":{\"Name\":\"openwsa.a17.control\",\"ConsoleSupport\":false,\"NamedPipe\":\"" +
+                 EscapeJsonString(spec.a17ControlPipe) + L"\"}";
+            j += L",\"2\":{\"Name\":\"openwsa.a17.input\",\"ConsoleSupport\":false,\"NamedPipe\":\"" +
+                 EscapeJsonString(spec.a17InputPipe) + L"\"}";
+        }
+        j += L"}}";
         needComma = true;
     }
 

@@ -38,6 +38,7 @@ public:
     RcmServer(const RcmServer&) = delete;
     RcmServer& operator=(const RcmServer&) = delete;
 
+    void SetSerialInput(std::function<bool(const std::vector<uint8_t>&)> send) { serialInput_ = std::move(send); }
     void SetGraphicsBackends(VirtioGpuDevice* gpu, IDisplaySink* display) noexcept;
     void SetNetworkInfo(
         const std::wstring& guestIp,
@@ -112,6 +113,7 @@ public:
         int32_t workRight,
         int32_t workBottom) noexcept;
     uint64_t PrimaryWsaDisplayId() const noexcept { return primaryWsaDisplayId_.load(std::memory_order_acquire); }
+    void SetPrimaryWsaDisplayId(uint64_t id) noexcept { primaryWsaDisplayId_.store(id, std::memory_order_release); }
 
     using ShellTaskEventCallback = std::function<bool(
         int32_t taskId,
@@ -234,6 +236,7 @@ private:
     std::mutex sockMutex_;
     std::vector<SOCKET> openSockets_;
     mutable std::mutex channelMutex_;
+    std::function<bool(const std::vector<uint8_t>&)> serialInput_;
     std::mutex userInputSendMutex_;
     std::mutex userInputNativeSendMutex_;
     std::mutex compositionSendMutex_;

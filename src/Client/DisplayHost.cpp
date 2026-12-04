@@ -4066,6 +4066,11 @@ void DisplayHost::ExecuteCreateOrUpdate(const UiCommand& cmd) noexcept {
 
     if (win) {
         const uint64_t prevWsaDisp = win->wsaDisplayId.load(std::memory_order_acquire);
+        const bool newlyVisible = cmd.allowShow && !win->allowShow.exchange(true, std::memory_order_acq_rel);
+        if (newlyVisible && win->hwnd && !IsWindowVisible(win->hwnd)) {
+            win->shown.store(false, std::memory_order_release);
+            SetTimer(win->hwnd, kTimerFallbackShow, 500, nullptr);
+        }
         const bool displayMigrated = (cmd.wsaDisplayId != 0 && prevWsaDisp != 0 && cmd.wsaDisplayId != prevWsaDisp);
         if (cmd.wsaDisplayId != 0) {
             win->wsaDisplayId.store(cmd.wsaDisplayId, std::memory_order_release);
@@ -4164,7 +4169,7 @@ void DisplayHost::ExecuteCreateOrUpdate(const UiCommand& cmd) noexcept {
         // If a crisp full-size EMU_display_N frame already landed in the SwapChain moments BEFORE
         // VirtualDisplayManager's BOUND notification arrived (common for static UIs like Settings
         // that don't repaint again once idle), reveal immediately instead of waiting for fallback timer!
-        if (displayMigrated &&
+        if ((displayMigrated || newlyVisible) &&
             !win->pendingSplashMorph.load(std::memory_order_acquire) &&
             win->allowShow.load(std::memory_order_acquire) &&
             !win->shown.load(std::memory_order_acquire)) {
@@ -5633,8 +5638,8 @@ LRESULT DisplayHost::HandleTaskMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARA
                 !startupHelloUnlocked_.load(std::memory_order_acquire)) {
                 TriggerStartupHelloPromptIfNeeded(splashHwnd_ ? splashHwnd_ : msgHwnd_);
             } else if (!win->pendingSplashMorph.load(std::memory_order_acquire) &&
-                !win->shown.exchange(true, std::memory_order_acq_rel) &&
-                win->allowShow.load(std::memory_order_acquire)) {
+                win->allowShow.load(std::memory_order_acquire) &&
+                !win->shown.exchange(true, std::memory_order_acq_rel)) {
                 win->windowActive = true;
                 ShowWindow(hwnd, SW_SHOW);
                 SetForegroundWindow(hwnd);
@@ -9017,6 +9022,7 @@ bool DisplayHost::PresentGskLayers(const std::vector<GskLayerDesc>& layers) noex
                  sizeSettled);
             if (win->hwcDisplayId.load(std::memory_order_acquire) > 0 &&
                 boundsSettled &&
+                win->allowShow.load(std::memory_order_acquire) &&
                 !win->shown.exchange(true, std::memory_order_acq_rel)) {
                 UiCommand showCmd{};
                 showCmd.type = UiCmdType::Show;
@@ -9143,7 +9149,8 @@ bool DisplayHost::PresentPixels(
         lastWidth_.store(uW, std::memory_order_release);
         lastHeight_.store(uH, std::memory_order_release);
         frameCount_.fetch_add(1, std::memory_order_acq_rel);
-        if (!win->shown.exchange(true, std::memory_order_acq_rel)) {
+        if (win->allowShow.load(std::memory_order_acquire) &&
+            !win->shown.exchange(true, std::memory_order_acq_rel)) {
             UiCommand showCmd{};
             showCmd.type = UiCmdType::Show;
             showCmd.taskId = taskId;

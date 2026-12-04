@@ -11,7 +11,7 @@ import java.util.List;
 import java.util.concurrent.Executor;
 
 /**
- * Clean, lightweight Android 15 (API 35) ShellTaskOrganizer for OpenWSA.
+ * Clean, lightweight Android 17 ShellTaskOrganizer for OpenWSA.
  * Directly bridges android.window.TaskOrganizer -> com.microsoft.windows.shell.WsaTaskManager
  * without dragging in 1,770 classes of mobile AOSP wm.shell bloat.
  */
@@ -113,7 +113,9 @@ public class ShellTaskOrganizer extends TaskOrganizer {
     }
 
     @Override
-    public void onBackPressedOnTaskRoot(ActivityManager.RunningTaskInfo taskInfo) {
+    public void onBackOnTaskRoot(ActivityManager.RunningTaskInfo taskInfo, boolean isFromBackPress,
+                                 boolean isOptInOnBackInvoked, boolean hasOpaqueSibling) {
+        if (!isFromBackPress) return;
         TaskListener l = mListener;
         if (l != null && taskInfo != null) {
             try {

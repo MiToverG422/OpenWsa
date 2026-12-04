@@ -443,7 +443,7 @@ int RunTestHcsConfig() {
         createJson.find(L"\"LinuxKernelDirect\"") == std::wstring::npos ||
         createJson.find(L"\"HighMmioBaseInMB\":38910") == std::wstring::npos ||
         createJson.find(L"\"HighMmioGapInMB\":26626") == std::wstring::npos ||
-        createJson.find(L"\"HostingProcessNameSuffix\":\"WSA\"") == std::wstring::npos ||
+        createJson.find(L"\"HostingProcessNameSuffix\":\"" + spec.hostingProcessNameSuffix + L"\"") == std::wstring::npos ||
         createJson.find(L"\"VirtioSerial\"") == std::wstring::npos ||
         createJson.find(L"\"000057c5-facb-11e6-bd58-64006a7986d3\"") == std::wstring::npos) {
         std::fwprintf(stderr, L"[OpenWsaService] FAIL CreateSystem JSON missing required Schema v2.3 fields\n");

@@ -58,6 +58,7 @@
       <LanguageStandard>stdcpp20</LanguageStandard>
       <SDLCheck>true</SDLCheck>
       <AdditionalIncludeDirectories>$(ProjectDir);$(ProjectDir)..\Client;$(ProjectDir)..\Common;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalOptions>%(AdditionalOptions) /utf-8</AdditionalOptions>
       <PreprocessorDefinitions>WIN32_LEAN_AND_MEAN;NOMINMAX;UNICODE;_UNICODE;%(PreprocessorDefinitions)</PreprocessorDefinitions>
     </ClCompile>
     <Link>
@@ -123,6 +124,7 @@
     <ClCompile Include="..\Client\HostBluetoothBridge.cpp" />
     <ClCompile Include="..\Client\HostWifiBridge.cpp" />
     <ClCompile Include="..\Client\HvSocketProxy.cpp" />
+    <ClCompile Include="..\Client\A17SerialBroker.cpp" />
     <ClCompile Include="..\Client\NotificationHost.cpp" />
     <ClCompile Include="..\Client\RcmServer.cpp" />
     <ClCompile Include="..\Client\VirtioFsHostClient.cpp" />

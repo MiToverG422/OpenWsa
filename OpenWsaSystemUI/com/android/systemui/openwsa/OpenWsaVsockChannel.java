@@ -37,11 +37,12 @@ public final class OpenWsaVsockChannel {
         mListener = listener;
     }
 
-    public void start() {
+    public synchronized void start() {
         if (!sLibLoaded) {
             Slog.e(TAG, "Cannot start channel '" + mName + "': native library not loaded");
             return;
         }
+        if (mThread != null && mThread.isAlive()) return;
         mStopped = false;
         mThread = new Thread(this::runLoop, "OpenWsaCh-" + mName);
         mThread.setDaemon(true);
@@ -49,10 +50,11 @@ public final class OpenWsaVsockChannel {
     }
 
     public void stop() {
-        mStopped = true;
-        int fd = mFd;
-        mFd = -1;
-        if (fd >= 0) nativeClose(fd);
+        synchronized (mWriteLock) {
+            mStopped = true;
+            // Wake the reader; only its owning thread closes the descriptor.
+            if (mFd >= 0) nativeShutdown(mFd);
+        }
     }
 
     public boolean isConnected() {
@@ -87,7 +89,13 @@ public final class OpenWsaVsockChannel {
                 try { Thread.sleep(1000); } catch (InterruptedException ignored) {}
                 continue;
             }
-            mFd = fd;
+            synchronized (mWriteLock) {
+                if (mStopped) {
+                    nativeClose(fd);
+                    return;
+                }
+                mFd = fd;
+            }
             Slog.i(TAG, "Channel '" + mName + "' connected (fd=" + fd + ")");
             if (mListener != null) {
                 try { mListener.onConnected(this); } catch (Throwable t) { Slog.w(TAG, mName + " onConnected err", t); }
@@ -104,8 +112,10 @@ public final class OpenWsaVsockChannel {
                     Slog.w(TAG, mName + " dispatch err", t);
                 }
             }
-            mFd = -1;
-            nativeClose(fd);
+            synchronized (mWriteLock) {
+                mFd = -1;
+                nativeClose(fd);
+            }
             Slog.w(TAG, "Channel '" + mName + "' disconnected, reconnecting...");
             if (!mStopped) {
                 try { Thread.sleep(500); } catch (InterruptedException ignored) {}
@@ -116,5 +126,6 @@ public final class OpenWsaVsockChannel {
     private static native int nativeOpenChannel(String name);
     private static native byte[] nativeReadFrame(int fd);
     private static native boolean nativeWriteFrame(int fd, byte[] data);
+    private static native void nativeShutdown(int fd);
     private static native void nativeClose(int fd);
 }

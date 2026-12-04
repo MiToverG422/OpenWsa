@@ -440,6 +440,8 @@ void HcsVmHost::CleanupVmInstance(const std::shared_ptr<ActiveHcsVm>& vm, bool t
     }
 
     StopHvc0ConsoleReader(vm);
+    vm->a17Control.Stop();
+    vm->a17Input.Stop();
 
     if (hcs_.RevokeVmAccess && !vm->vmIdStr.empty()) {
         for (const auto& filePath : vm->grantedFiles) {
@@ -717,6 +719,21 @@ HRESULT HcsVmHost::CreateVm(
         ? std::wstring(options->instanceName)
         : std::wstring(L"WSA");
     spec.hvc0PipePath = (vm->hvc0Pipe != INVALID_HANDLE_VALUE) ? pipePath : L"";
+#ifdef OPENWSA_A17_NATIVE
+    if (spec.hvc0PipePath.empty()) {
+        CleanupVmInstance(vm, false);
+        return E_FAIL;
+    }
+    HRESULT serialHr = vm->a17Control.Start(vm->vmId, userToken, false);
+    if (SUCCEEDED(serialHr)) serialHr = vm->a17Input.Start(vm->vmId, userToken, true);
+    if (FAILED(serialHr)) {
+        LogServiceMessage(L"[HcsVmHost] A17 serial initialization failed hr=0x%08lX", serialHr);
+        CleanupVmInstance(vm, false);
+        return serialHr;
+    }
+    spec.a17ControlPipe = vm->a17Control.vmPath;
+    spec.a17InputPipe = vm->a17Input.vmPath;
+#endif
     spec.hvSocketDefaultBindSddl = userSddl;
     spec.hvSocketDefaultConnectSddl = userSddl;
 

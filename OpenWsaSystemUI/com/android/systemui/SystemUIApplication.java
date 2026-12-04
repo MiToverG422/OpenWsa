@@ -15,7 +15,7 @@ import com.android.systemui.openwsa.OpenWsaVolumeController;
 import com.android.wm.shell.ShellTaskOrganizer;
 
 /**
- * Clean, zero-Dagger, 100% open-source Android 15 (API 35) SystemUIApplication for OpenWSA.
+ * Clean, zero-Dagger, 100% open-source SystemUIApplication for OpenWSA.
  * Uses direct AF_VSOCK channels (libopenwsa_vsock.so) with ZERO Microsoft RCM / SystemApp / UserApp dependencies.
  */
 public class SystemUIApplication extends Application {
@@ -41,7 +41,7 @@ public class SystemUIApplication extends Application {
     public void onCreate() {
         super.onCreate();
         sInstance = this;
-        Slog.i(TAG, "OpenWsaSystemUI Application.onCreate() (Android 15 API 35, 100% open-source desktop core)");
+        Slog.i(TAG, "OpenWsaSystemUI on Android " + android.os.Build.VERSION.RELEASE);
     }
 
     public synchronized void startServicesIfNeeded() {
@@ -78,7 +78,7 @@ public class SystemUIApplication extends Application {
             Slog.e(TAG, "Failed to start OpenWsaShellManager / ShellTaskOrganizer", t);
         }
 
-        // 4. Start OpenWSA Material You Theme Controller + Bidirectional Volume Controller + TCP 58532 Bridge
+        // 4. Start OpenWSA Material You Theme Controller + Bidirectional Volume Controller
         try {
             mThemeController = new OpenWsaThemeController(this);
             mThemeController.initDefault();
@@ -86,7 +86,6 @@ public class SystemUIApplication extends Application {
             mVolumeController = new OpenWsaVolumeController(this);
             mBridge = new OpenWsaSysUiBridge(this, mThemeController, mVolumeController);
             mVolumeController.start(mBridge);
-            mStatusBar.setAuthPromptListener(mBridge);
             mBridge.start();
         } catch (Throwable t) {
             Slog.e(TAG, "Failed to start OpenWsa bridges", t);

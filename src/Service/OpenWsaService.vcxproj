@@ -104,6 +104,7 @@
     <ClCompile Include="..\Common\BootloaderState.cpp" />
     <ClCompile Include="VirtualBootloader.cpp" />
     <ClCompile Include="HcsJsonBuilder.cpp" />
+    <ClCompile Include="A17SerialPort.cpp" />
     <ClCompile Include="HcnNetworkManager.cpp" />
     <ClCompile Include="HdvDeviceHost.cpp" />
     <ClCompile Include="VirtioPciTransport.cpp" />

@@ -62,6 +62,9 @@ public final class WsaLaunchParamsModifier implements LaunchParamsController.Lau
         }
     }
 
+    /** Android 17 flushes the per-launch trace after placing a task. Our modifier logs immediately. */
+    public void flushLog() {}
+
     @Override
     public int onCalculate(
             Task task,

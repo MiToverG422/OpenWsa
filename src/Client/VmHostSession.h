@@ -1,4 +1,5 @@
 #pragma once
+#include "A17SerialBroker.h"
 
 #include "AppsSyncHost.h"
 #include "HostBluetoothBridge.h"
@@ -127,6 +128,7 @@ private:
     IDisplaySink* displaySink_ = nullptr;
     GpuReadyCallback onGpuReady_;
     GpuStoppingCallback onGpuStopping_;
+    A17SerialBroker serialBroker_;
     RcmServer rcmServer_;
     openwsa::devicehost::VirtualDisplayManager virtualDisplays_;
     HvSocketProxy adbProxy_;

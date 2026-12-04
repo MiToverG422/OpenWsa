@@ -227,9 +227,14 @@ int RankNetworkCandidate(const std::wstring& name, const std::wstring& type) {
         return -1;
     }
     if (_wcsicmp(name.c_str(), L"OpenWSA") == 0) return 100;
+#ifdef OPENWSA_A17_NATIVE
+    // The side-by-side package owns its NAT and must never select the A15 NAT.
+    return -1;
+#else
     if (_wcsicmp(name.c_str(), L"WSLCore") == 0) return 90;
     if (_wcsicmp(name.c_str(), L"WSL") == 0) return 80;
     return 50;
+#endif
 }
 
 } // namespace

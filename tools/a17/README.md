@@ -110,4 +110,25 @@ Build the Android 17 window-management extension with JDK 11 or newer and Androi
 python tools/a17/build_system_server.py --android-jar "$env:ANDROID_HOME/platforms/android-37.0/android.jar" --d8 "$env:ANDROID_HOME/build-tools/37.0.0/d8.bat" openwsa-system_server.jar
 ```
 
-The JAR contains the OpenWsa system service and launch-parameter modifier. Its display area provider uses the Android 17 ImeContainer interface. Runtime verification requires installing it on the system-server classpath, loading the device-specific service, and exercising the per-task DisplayHost path with a compatible guest SystemUI. Compiling the extension or booting the standalone graphics smoke test does not verify those steps. The stock GMS image and local Magisk ramdisk remain test inputs. Use the lab viewer only for separate graphics diagnostics.
+The GMS build keeps Google's SystemUI. An overlay loads OpenWsa's device-specific system service. The service observes app tasks, applies Windows launch bounds and handles display-specific input. The Windows package uses two HCS virtio serial ports for control and input, and retains the native RCM composition and gfxstream display path. The header for a control request or reply is a decimal request ID followed by a space. Unsolicited events use ID zero. Input uses the existing little-endian length-prefixed UserInput protocol. The separately buildable OpenWsaSystemUI APK targets platform builds signed by their owner.
+
+Build the resource overlay with the target guest's framework resources and a local signing key. Prepare fresh copies of the system and graphics-enabled vendor partitions using Linux e2fsprogs. The system preparation needs an ext4 working filesystem with space to unshare blocks.
+
+```text
+python tools/a17/build_framework_overlay.py framework-res.apk SDK_BUILD_TOOLS KEYSTORE KEY_ALIAS overlay.apk
+python tools/a17/prepare_native_system.py gms-system.img openwsa-system_server.jar overlay.apk system-native.raw
+bash tools/a17/prepare_native_vendor.sh graphics-vendor.raw vendor-native.raw
+python tools/a17/make_native_boot.py kernel openwsa-initrd.img boot-native.img
+```
+
+Convert the new raw system, vendor and boot images to dynamic VHDX. The native runtime directory needs these three VHDX files, separate userdata, metadata and misc disks, and a Tools directory containing the kernel, ramdisk and embedded-GSI marker. For the Magisk build, package the Magisk-patched ramdisk both in boot.vhdx and in Tools. For ADB testing the userdata seed must hold the lab's public key and `persist.sys.usb.config=adb`.
+
+```powershell
+tools/a17/build_windows_package.ps1 -BuildDirectory $build -ReferencePackage $reference -GuestDirectory $runtime -OutputDirectory $stage
+# Run the installer from an elevated PowerShell
+tools/a17/install_windows_package.ps1 -PackageDirectory $stage
+explorer.exe 'shell:AppsFolder\OpenWsa.AndroidSubsystem.A17_17vbp758a3vdj!SettingsApp'
+python tools/a17/verify_native_guest.py --key $labAdbKey
+```
+
+The verifier checks boot completion, the guest version, Google Play services, Play Store, the installed Magisk app and daemon, and live bridge replies. Install the Magisk manager APK in the test guest before running it. To verify the display path, open Settings and Files from the A17 homepage, check that each has its own Windows task window, and click inside each while observing the corresponding Android display. The GMS image, signing keys and runtime disks stay in the local test environment.

@@ -17,6 +17,7 @@ class LaunchParamsController {
         public void set(LaunchParams other) {}
     }
     public interface LaunchParamsModifier {
+        void flushLog();
         int onCalculate(Task task, ActivityInfo.WindowLayout layout, ActivityRecord activity,
                 ActivityRecord source, ActivityOptions options, ActivityStarter.Request request,
                 int phase, LaunchParams currentParams, LaunchParams outParams);

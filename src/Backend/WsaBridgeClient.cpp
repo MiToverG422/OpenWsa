@@ -311,12 +311,14 @@ namespace OpenWsaSettings::Backend
         if (tryTarget("127.0.0.1", kLocalTunnelPort, (timeoutMs < 600) ? timeoutMs : 600))
             return true;
 
+#ifndef OPENWSA_A17_NATIVE
         std::string ip;
         if (EnsureGuestIp(ip) && ip != "127.0.0.1")
         {
             if (tryTarget(ip, kTcpPort, timeoutMs))
                 return true;
         }
+#endif
 
         return false;
     }
@@ -552,11 +554,13 @@ namespace OpenWsaSettings::Backend
             {
                 std::string connectIp = "127.0.0.1";
                 SOCKET s = ConnectTcpWithTimeout(connectIp, kLocalTunnelPort, 300);
+#ifndef OPENWSA_A17_NATIVE
                 if (s == INVALID_SOCKET && !targetIp.empty() && targetIp != "127.0.0.1")
                 {
                     connectIp = targetIp;
                     s = ConnectTcpWithTimeout(connectIp, kTcpPort, 400);
                 }
+#endif
                 if (s != INVALID_SOCKET)
                 {
                     if (SendAll(s, "SUB\n") &&

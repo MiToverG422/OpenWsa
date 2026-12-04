@@ -30,7 +30,7 @@ import java.util.Objects;
 import java.util.Random;
 
 /**
- * Minimal desktop IStatusBar.Stub for OpenWSA (Android 15 API 35).
+ * Minimal desktop IStatusBar.Stub for OpenWSA (Android 17 API 37).
  * Replaces mobile AOSP StatusBar + CommandQueue + Shade + QS + WsaToastUI:
  *   - Registers with StatusBarManagerService so system_server is happy.
  *   - Forwards Android Toasts directly to OpenWsaCoreChannels (direct AF_VSOCK Notification).
@@ -193,7 +193,7 @@ public final class OpenWsaStatusBar extends IStatusBar.Stub {
     @Override public void cancelPreloadRecentApps() {}
     @Override public void showScreenPinningRequest(int taskId) {}
     @Override public void confirmImmersivePrompt() {}
-    @Override public void immersiveModeChanged(int rootDisplayAreaId, boolean isImmersiveMode) {}
+    @Override public void immersiveModeChanged(int rootDisplayAreaId, boolean isImmersiveMode, int displayId) {}
     @Override public void appTransitionPending(int displayId) {}
     @Override public void appTransitionCancelled(int displayId) {}
     @Override public void appTransitionStarting(int displayId, long statusBarAnimationsStartTime, long statusBarAnimationsDuration) {}
@@ -220,7 +220,15 @@ public final class OpenWsaStatusBar extends IStatusBar.Stub {
     @Override public void onBiometricError(int modality, int error, int vendorCode) {}
     @Override public void setUdfpsRefreshRateCallback(IUdfpsRefreshRateRequestCallback callback) {}
     @Override public void setBiometicContextListener(IBiometricContextListener listener) {}
-    @Override public void onDisplayReady(int displayId) {}
+    @Override public void onDisplayAddSystemDecorations(int displayId) {}
+    @Override public void onDisplayRemoveSystemDecorations(int displayId) {}
+    @Override public void disableForAllDisplays(com.android.internal.statusbar.DisableStates states) {}
+    @Override public void onWalletLaunchGestureDetected() {}
+    @Override public void showOrHideGlobalActionsMenu() {}
+    @Override public void onDisplayInfoChanged() {}
+    @Override public void onConfigurationChanged() {}
+    @Override public void startMotionCuesSession(ComponentName component, int userId, android.app.motioncues.MotionCuesSettings settings) {}
+    @Override public void endMotionCuesSession() {}
     @Override public void onSystemBarAttributesChanged(int displayId, int appearance, AppearanceRegion[] appearanceRegions, boolean navbarColorManagedByIme, int behavior, int requestedVisibleTypes, String packageName, LetterboxDetails[] letterboxDetails) {}
     @Override public void showTransient(int displayId, int types, boolean isGestureOnSystemBar) {}
     @Override public void abortTransient(int displayId, int types) {}
@@ -246,7 +254,7 @@ public final class OpenWsaStatusBar extends IStatusBar.Stub {
     @Override public void moveFocusedTaskToStageSplit(int displayId, boolean leftOrTop) {}
     @Override public void setSplitscreenFocus(boolean leftOrTop) {}
     @Override public void moveFocusedTaskToDesktop(int displayId) {}
-    @Override public void showMediaOutputSwitcher(String packageName, UserHandle userHandle) {}
+    @Override public void showMediaOutputSwitcher(String packageName, UserHandle userHandle, android.media.session.MediaSession.Token token) {}
     @Override public void toggleKeyboardShortcutsMenu(int deviceId) {}
     @Override public void dismissKeyboardShortcutsMenu() {}
     @Override public void toggleNotificationsPanel() {}
