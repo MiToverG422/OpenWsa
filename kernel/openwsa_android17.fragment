@@ -1,0 +1,5 @@
+# Merge after openwsa_x86_64.fragment for an Android 17 guest kernel.
+# Android 17's netbpfload uses kernel type metadata to verify BPF functions.
+# CONFIG_DEBUG_INFO_NONE is not set
+CONFIG_DEBUG_INFO_DWARF5=y
+CONFIG_DEBUG_INFO_BTF=y

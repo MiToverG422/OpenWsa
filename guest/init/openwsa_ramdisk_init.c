@@ -115,7 +115,7 @@ static bool ensure_block_node(const char* dev_name, char* out_path, size_t out_s
     return true;
 }
 
-static void create_by_name_links(void) {
+static void create_by_name_links(bool embedded_partitions) {
     static const struct {
         int lun;
         const char* name;
@@ -131,6 +131,7 @@ static void create_by_name_links(void) {
     };
     mkdir_p("/dev/block/by-name", 0755);
     for (size_t i = 0; i < sizeof(kParts) / sizeof(kParts[0]); ++i) {
+        if (embedded_partitions && (kParts[i].lun == 2 || kParts[i].lun == 3)) continue;
         char dev_name[64];
         char dev_path[128];
         if (!resolve_scsi_dev(kParts[i].lun, dev_name, sizeof(dev_name))) continue;
@@ -226,7 +227,7 @@ static void switch_root_to_system(void) {
     klog("<6>openwsa_rd: SwitchRoot to /system completed\n");
 }
 
-static void mount_first_stage_partitions(void) {
+static void mount_first_stage_partitions(bool embedded_partitions) {
     static const struct {
         int lun;
         const char* target;
@@ -238,6 +239,7 @@ static void mount_first_stage_partitions(void) {
         {5, "/metadata",   MS_NOATIME | MS_NOSUID | MS_NODEV},
     };
     for (size_t i = 0; i < sizeof(kMounts) / sizeof(kMounts[0]); ++i) {
+        if (embedded_partitions && (kMounts[i].lun == 2 || kMounts[i].lun == 3)) continue;
         char dev_name[64];
         char dev_path[128];
         if (!resolve_scsi_dev(kMounts[i].lun, dev_name, sizeof(dev_name))) {
@@ -257,6 +259,54 @@ static void mount_first_stage_partitions(void) {
             klog("<6>openwsa_rd: mounted %s -> %s\n", dev_path, kMounts[i].target);
         }
     }
+}
+
+static bool use_embedded_gsi_partitions(void) {
+    char cmdline[4096];
+    FILE* file = fopen("/proc/cmdline", "r");
+    if (!file) return false;
+    const bool got_cmdline = fgets(cmdline, sizeof(cmdline), file) != NULL;
+    fclose(file);
+    if (!got_cmdline) return false;
+
+    char* save = NULL;
+    for (char* arg = strtok_r(cmdline, " \t\r\n", &save); arg; arg = strtok_r(NULL, " \t\r\n", &save)) {
+        if (strcmp(arg, "openwsa.gsi=1") == 0) return true;
+    }
+    return false;
+}
+
+static bool mount_gsi_root(void) {
+    mkdir_p("/dev", 0755);
+    if (mount("tmpfs", "/dev", "tmpfs", MS_NOSUID, "mode=0755") != 0) {
+        klog("<3>openwsa_rd: failed to mount /dev for GSI errno=%d\n", errno);
+        return false;
+    }
+    // Android's first-stage device policy labels these nodes by path on tmpfs.
+    (void)mknod("/dev/kmsg", S_IFCHR | 0600, makedev(1, 11));
+    (void)mknod("/dev/null", S_IFCHR | 0666, makedev(1, 3));
+    (void)mknod("/dev/zero", S_IFCHR | 0666, makedev(1, 5));
+    (void)mknod("/dev/random", S_IFCHR | 0666, makedev(1, 8));
+    (void)mknod("/dev/urandom", S_IFCHR | 0666, makedev(1, 9));
+    (void)mknod("/dev/tty", S_IFCHR | 0666, makedev(5, 0));
+    (void)mknod("/dev/console", S_IFCHR | 0600, makedev(5, 1));
+    (void)mknod("/dev/ptmx", S_IFCHR | 0666, makedev(5, 2));
+
+    char dev_name[64];
+    char dev_path[128];
+    if (!resolve_scsi_dev(0, dev_name, sizeof(dev_name)) ||
+        !ensure_block_node(dev_name, dev_path, sizeof(dev_path))) {
+        klog("<3>openwsa_rd: GSI system disk not found at SCSI LUN 0\n");
+        return false;
+    }
+    mkdir_p("/system", 0755);
+    if (mount(dev_path, "/system", "ext4", MS_RDONLY | MS_NOATIME, "noload") != 0 &&
+        mount(dev_path, "/system", "erofs", MS_RDONLY | MS_NOATIME, NULL) != 0) {
+        klog("<3>openwsa_rd: mount GSI system %s failed errno=%d\n", dev_path, errno);
+        return false;
+    }
+    klog("<6>openwsa_rd: mounted GSI system %s with embedded product and system_ext\n", dev_path);
+    return true;
 }
 
 static void prepare_aosp_second_stage_mounts(void) {
@@ -294,6 +344,10 @@ int main(int argc, char** argv, char** envp) {
         mount("sysfs", "/sys", "sysfs", 0, NULL);
     }
 
+    const bool embedded_partitions = use_embedded_gsi_partitions();
+    if (embedded_partitions && stat("/system/system/bin/init", &st) != 0 && !mount_gsi_root()) {
+        return 1;
+    }
     if (stat("/system/system/bin/init", &st) == 0) {
         switch_root_to_system();
     } else {
@@ -301,8 +355,8 @@ int main(int argc, char** argv, char** envp) {
     }
 
     prepare_aosp_second_stage_mounts();
-    mount_first_stage_partitions();
-    create_by_name_links();
+    mount_first_stage_partitions(embedded_partitions);
+    create_by_name_links(embedded_partitions);
 
     // Log /proc/self/mountinfo summary & check if /system/bin/init is bind-mounted (magiskinit)
     FILE* mf = fopen("/proc/self/mountinfo", "r");
