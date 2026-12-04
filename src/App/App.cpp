@@ -21,7 +21,7 @@
 #include <microsoft.ui.xaml.window.h>
 #include <shobjidl.h>
 #include <shellapi.h>
-#include "../Common/A17PreviewLaunch.h"
+#include "A17Home.h"
 #pragma comment(lib, "comctl32.lib")
 #pragma comment(lib, "dwmapi.lib")
 #include <winrt/Microsoft.UI.Composition.SystemBackdrops.h>
@@ -1008,6 +1008,11 @@ namespace
             try
             {
             Window window;
+            if (!openwsa::preview::ClientPath().empty()) {
+                m_window = window;
+                openwsa::preview::ShowHome(window);
+                return;
+            }
             window.Title(L"OpenWsa");
 
             try
@@ -4079,6 +4084,16 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR cmdLine, int)
     if (g_cmdLine.find(L"--backend-probe") != std::wstring::npos)
     {
         return RunBackendProbe(g_cmdLine);
+    }
+
+    if (!openwsa::preview::ClientPath().empty()) {
+        if (auto existing = FindWindowW(nullptr, L"OpenWsa · Android 17")) {
+            ShowWindow(existing, SW_RESTORE);
+            SetForegroundWindow(existing);
+            return 0;
+        }
+        Application::Start([](ApplicationInitializationCallbackParams const&) { make<App>(); });
+        return 0;
     }
 
     // Strict Single-Instance Guard: prevents duplicate processes & duplicate Desktop Widget boxes!
