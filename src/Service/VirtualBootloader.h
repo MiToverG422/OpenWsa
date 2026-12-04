@@ -28,7 +28,8 @@ public:
     static BootDecision PrepareBoot(
         const std::wstring& packageRoot,
         const std::wstring& userdataVhdxPath,
-        const std::wstring& metadataVhdxPath);
+        const std::wstring& metadataVhdxPath,
+        const std::wstring& bootDiskDirectory = {});
 
     static void HandlePostExitBcbAsync(
         std::wstring packageRoot,

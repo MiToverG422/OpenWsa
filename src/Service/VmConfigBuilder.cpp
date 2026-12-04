@@ -4,6 +4,8 @@
 #include <WbemIdl.h>
 #include <array>
 #include <filesystem>
+#include <fstream>
+#include <algorithm>
 
 namespace openwsa::service {
 
@@ -322,7 +324,29 @@ HRESULT VmConfigBuilder::Build(const VmStartParams& params, std::wstring* errorD
     }
 
     // 2. Six ordered VHDX disks
-    const std::wstring sysPath = JoinChildPath(params.installPath, L"system.vhdx");
+    std::wstring sysPath = JoinChildPath(params.installPath, L"system.vhdx");
+    if (params.embeddedGsiPartitions) {
+        const auto root = std::filesystem::path(params.installPath);
+        const auto selector = root / L"Tools" / L"active-system.sha256";
+        std::error_code ec;
+        if (std::filesystem::exists(selector, ec)) {
+            std::ifstream stream(selector, std::ios::binary);
+            std::array<char, 64> hash{};
+            stream.read(hash.data(), hash.size());
+            const auto isHex = [](char c) { return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'); };
+            if (!stream || stream.peek() != std::char_traits<char>::eof() ||
+                !std::all_of(hash.begin(), hash.end(), isHex)) {
+                if (errorDetail) *errorDetail = L"Invalid A17 active system image identifier";
+                return E_INVALIDARG;
+            }
+            const auto image = root / (L"system-" + std::wstring(hash.begin(), hash.end()) + L".vhdx");
+            if (!std::filesystem::is_regular_file(image, ec)) {
+                if (errorDetail) *errorDetail = L"Missing selected A17 system image";
+                return HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND);
+            }
+            sysPath = image.wstring();
+        }
+    }
     const std::wstring venPath = JoinChildPath(params.installPath, L"vendor.vhdx");
     const std::wstring sysExtPath = JoinChildPath(params.installPath, L"system_ext.vhdx");
     const std::wstring prodPath = JoinChildPath(params.installPath, L"product.vhdx");

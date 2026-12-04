@@ -137,6 +137,8 @@ HRESULT HcsVmHost::Initialize(const wchar_t* packageRoot, std::wstring* errorDet
     // (required for FlexibleIov to activate per-user COM devices such as WsaClient's CLSID_VirtioGpuDevice).
     t.CreateComputeSystemInNamespace = reinterpret_cast<decltype(t.CreateComputeSystemInNamespace)>(
         GetProcAddress(mod, "HcsCreateComputeSystemInNamespace"));
+    t.WaitForComputeSystemExit = reinterpret_cast<decltype(t.WaitForComputeSystemExit)>(
+        GetProcAddress(mod, "HcsWaitForComputeSystemExit"));
     t.PauseComputeSystem = reinterpret_cast<decltype(t.PauseComputeSystem)>(
         GetProcAddress(mod, "HcsPauseComputeSystem"));
     t.ResumeComputeSystem = reinterpret_cast<decltype(t.ResumeComputeSystem)>(
@@ -359,10 +361,11 @@ void HcsVmHost::StopHvc0ConsoleReader(const std::shared_ptr<ActiveHcsVm>& vm) co
     }
 }
 
-void HcsVmHost::CleanupVmInstance(const std::shared_ptr<ActiveHcsVm>& vm, bool terminateSystem) const noexcept {
+HRESULT HcsVmHost::CleanupVmInstance(const std::shared_ptr<ActiveHcsVm>& vm, bool terminateSystem) const noexcept {
     if (!vm) {
-        return;
+        return E_POINTER;
     }
+    HRESULT terminationResult = S_OK;
 
     // Stop host-process watchdog first (if not running on the watchdog thread itself).
     if (vm->hostWatchStopEvent) {
@@ -384,19 +387,31 @@ void HcsVmHost::CleanupVmInstance(const std::shared_ptr<ActiveHcsVm>& vm, bool t
         vm->hostProcessHandle = nullptr;
     }
 
-    // Terminate the HCS VM FIRST while OpenWsaDeviceHostProxy is still alive so vmwp's
+    // Drop both ends of A17's serial transports before requesting HCS termination.
+    // The VM worker may be waiting to finish a console write while the broker is already gone.
+    vm->a17Control.Stop();
+    vm->a17Input.Stop();
+
+    // Terminate the HCS VM while OpenWsaDeviceHostProxy is still alive so vmwp's
     // FlexibleIov teardown RPCs (CbStop/UnregisterDoorbell/UnmapMmio) complete in milliseconds
     // instead of stalling 15s on dead COM references.
     if (vm->systemHandle) {
         if (terminateSystem && hcs_.TerminateComputeSystem && hcs_.CreateOperation && hcs_.CloseOperation) {
             HCS_OPERATION op = hcs_.CreateOperation(nullptr, nullptr);
             if (op) {
-                const HRESULT hrTerm = hcs_.TerminateComputeSystem(vm->systemHandle, op, nullptr);
+                HRESULT hrTerm = hcs_.TerminateComputeSystem(vm->systemHandle, op, nullptr);
+                std::wstring result;
                 if (SUCCEEDED(hrTerm)) {
-                    WaitOperation(op, 15000, nullptr);
+                    hrTerm = WaitOperation(op, 15000, &result);
                 }
+                if (SUCCEEDED(hrTerm) && hcs_.WaitForComputeSystemExit)
+                    hrTerm = hcs_.WaitForComputeSystemExit(vm->systemHandle, 15000, nullptr);
+                terminationResult = hrTerm;
+                if (FAILED(hrTerm))
+                    LogServiceMessage(L"[HcsVmHost] HCS termination for %ls returned 0x%08lX %ls",
+                        vm->vmIdStr.c_str(), hrTerm, result.c_str());
                 hcs_.CloseOperation(op);
-            }
+            } else { terminationResult = E_OUTOFMEMORY; }
         }
         if (hcs_.CloseComputeSystem) {
             // HcsCloseComputeSystem synchronizes with outstanding HCS event callbacks.
@@ -440,8 +455,6 @@ void HcsVmHost::CleanupVmInstance(const std::shared_ptr<ActiveHcsVm>& vm, bool t
     }
 
     StopHvc0ConsoleReader(vm);
-    vm->a17Control.Stop();
-    vm->a17Input.Stop();
 
     if (hcs_.RevokeVmAccess && !vm->vmIdStr.empty()) {
         for (const auto& filePath : vm->grantedFiles) {
@@ -456,6 +469,7 @@ void HcsVmHost::CleanupVmInstance(const std::shared_ptr<ActiveHcsVm>& vm, bool t
         hcn_.DeleteVmEndpoint(vm->endpointInfo.endpointId);
         vm->hasEndpoint = false;
     }
+    return terminationResult;
 }
 
 void CALLBACK HcsVmHost::OnHcsSystemEvent(HCS_EVENT* event, void* context) {
@@ -1495,8 +1509,9 @@ HRESULT HcsVmHost::TerminateVm(const GUID* vmId) const {
         vms_.erase(it);
     }
 
-    CleanupVmInstance(vm, true);
+    const HRESULT hr = CleanupVmInstance(vm, true);
     FireExitCallbackOnce(vm.get());
+    if (FAILED(hr)) return hr;
     LogServiceMessage(L"[HcsVmHost] Direct HCS VM terminated: vmId=%ls", key.c_str());
     return S_OK;
 }

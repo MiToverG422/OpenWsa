@@ -8,7 +8,10 @@
 #include <cstdarg>
 #include <cstdio>
 #include <filesystem>
+#include <fstream>
+#include <ShlObj.h>
 #include <mutex>
+#pragma comment(lib, "shell32.lib")
 
 namespace openwsa::service {
 
@@ -462,11 +465,67 @@ HRESULT __stdcall OpenWsaServiceImpl::StartVirtualMachine(
     }
     exitCtx->gitCookie.store(callbackCookie, std::memory_order_release);
 
+    std::wstring selectedData, selectedMetadata, bootDirectory;
+    if (openwsa::guest::UsesEmbeddedGsi(packageRoot)) {
+        std::error_code ec;
+        const auto selector = std::filesystem::path(packageRoot) / L"Tools" / L"active-test-profile";
+        if (std::filesystem::exists(selector, ec)) {
+            std::ifstream file(selector, std::ios::binary);
+            char profile[10]{};
+            file.read(profile, sizeof(profile));
+            const std::string id(profile, sizeof(profile));
+            if (!file || file.peek() != std::char_traits<char>::eof() || id.compare(0,8,"profile-") != 0 ||
+                id[8] < '0' || id[8] > '9' || id[9] < '0' || id[9] > '9') {
+                exitCtx->Release();
+                return E_INVALIDARG;
+            }
+            PWSTR local = nullptr;
+            const HRESULT hrLocal = SHGetKnownFolderPath(FOLDERID_LocalAppData, KF_FLAG_DONT_VERIFY, userToken.handle, &local);
+            if (FAILED(hrLocal)) { exitCtx->Release(); return hrLocal; }
+            const auto userRoot = std::filesystem::path(local) / L"Packages" /
+                L"OpenWsa.AndroidSubsystem.A17_17vbp758a3vdj" / L"LocalCache" / L"Profiles" / id;
+            CoTaskMemFree(local);
+            const auto bootRoot = std::filesystem::path(packageRoot) / L"Profiles" / id;
+            selectedData = (userRoot / L"userdata.vhdx").wstring();
+            selectedMetadata = (userRoot / L"metadata.vhdx").wstring();
+            bootDirectory = bootRoot.wstring();
+            for (const auto& path : { userRoot, bootRoot, std::filesystem::path(selectedData),
+                    std::filesystem::path(selectedMetadata), bootRoot / L"boot.vhdx", bootRoot / L"misc.vhdx" }) {
+                const DWORD attrs = GetFileAttributesW(path.c_str());
+                if (attrs == INVALID_FILE_ATTRIBUTES || (attrs & FILE_ATTRIBUTE_REPARSE_POINT)) {
+                    exitCtx->Release();
+                    return HRESULT_FROM_WIN32(ERROR_BAD_PATHNAME);
+                }
+            }
+            // Validate the canonical path and write access under the caller's token. A
+            // redirect inside a user-writable profile must not become a LocalSystem mount.
+            HRESULT diskAccess = S_OK;
+            if (!ImpersonateLoggedOnUser(userToken.handle)) diskAccess = HRESULT_FROM_WIN32(GetLastError());
+            else {
+                for (const auto* disk : {&selectedData, &selectedMetadata}) {
+                    HANDLE f = CreateFileW(disk->c_str(), GENERIC_READ | GENERIC_WRITE,
+                        FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+                    if (f == INVALID_HANDLE_VALUE) { diskAccess = HRESULT_FROM_WIN32(GetLastError()); break; }
+                    wchar_t canonical[32768]{};
+                    DWORD len = GetFinalPathNameByHandleW(f, canonical, ARRAYSIZE(canonical), FILE_NAME_NORMALIZED);
+                    CloseHandle(f);
+                    if (!len || len >= ARRAYSIZE(canonical) || _wcsicmp(canonical, (L"\\\\?\\" + *disk).c_str())) {
+                        diskAccess = E_ACCESSDENIED;
+                        break;
+                    }
+                }
+                RevertToSelf();
+            }
+            if (FAILED(diskAccess)) { exitCtx->Release(); return diskAccess; }
+            userdataVhdxPath = selectedData.c_str();
+            metadataVhdxPath = selectedMetadata.c_str();
+        }
+    }
     // M3 Virtual Bootloader: check BCB (recovery/bootloader/wipe_data), enforce BL Lock, extract kernel from boot.vhdx
     const BootDecision bootDec = VirtualBootloader::PrepareBoot(
         packageRoot,
         userdataVhdxPath,
-        metadataVhdxPath);
+        metadataVhdxPath, bootDirectory);
     if (bootDec.action != BootAction::Proceed) {
         LogServiceMessage(L"VirtualBootloader halted normal VM start: %ls", bootDec.reason.c_str());
         exitCtx->Release();

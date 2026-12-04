@@ -44,7 +44,8 @@ bool WriteBinaryFileAtomic(const std::wstring& path, const std::vector<uint8_t>&
 BootDecision VirtualBootloader::PrepareBoot(
     const std::wstring& packageRoot,
     const std::wstring& userdataVhdxPath,
-    const std::wstring& metadataVhdxPath) {
+    const std::wstring& metadataVhdxPath,
+    const std::wstring& bootDiskDirectory) {
     using namespace openwsa::boot;
 
     BootDecision dec{};
@@ -55,8 +56,9 @@ BootDecision VirtualBootloader::PrepareBoot(
         state.oemUnlockAllowed = true;
     }
 
-    const std::filesystem::path bootPath = std::filesystem::path(packageRoot) / L"boot.vhdx";
-    const std::filesystem::path miscPath = std::filesystem::path(packageRoot) / L"misc.vhdx";
+    const std::filesystem::path diskRoot = bootDiskDirectory.empty() ? packageRoot : bootDiskDirectory;
+    const std::filesystem::path bootPath = diskRoot / L"boot.vhdx";
+    const std::filesystem::path miscPath = diskRoot / L"misc.vhdx";
 
     const bool hasBoot = std::filesystem::exists(bootPath);
     const bool hasMisc = std::filesystem::exists(miscPath);

@@ -128,7 +128,10 @@ void A17SerialPort::Stop() noexcept {
     if (stop_) SetEvent(stop_);
     if (worker_.joinable()) worker_.join();
     for (auto* pipe : {&host_, &vm_}) {
-        if (*pipe != INVALID_HANDLE_VALUE) CloseHandle(*pipe);
+        if (*pipe != INVALID_HANDLE_VALUE) {
+            DisconnectNamedPipe(*pipe);
+            CloseHandle(*pipe);
+        }
         *pipe = INVALID_HANDLE_VALUE;
     }
     for (auto* event : {&stop_, &broken_}) {

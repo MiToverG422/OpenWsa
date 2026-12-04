@@ -116,6 +116,7 @@ private:
         decltype(&HcsPauseComputeSystem) PauseComputeSystem = nullptr;
         decltype(&HcsResumeComputeSystem) ResumeComputeSystem = nullptr;
         decltype(&HcsTerminateComputeSystem) TerminateComputeSystem = nullptr;
+        decltype(&HcsWaitForComputeSystemExit) WaitForComputeSystemExit = nullptr;
         decltype(&HcsModifyComputeSystem) ModifyComputeSystem = nullptr;
         decltype(&HcsSetComputeSystemCallback) SetComputeSystemCallback = nullptr;
         decltype(&HcsGrantVmAccess) GrantVmAccess = nullptr;
@@ -134,7 +135,7 @@ private:
         std::wstring* resultDocOut = nullptr,
         HANDLE identity = nullptr) const;
 
-    void CleanupVmInstance(const std::shared_ptr<ActiveHcsVm>& vm, bool terminateSystem) const noexcept;
+    HRESULT CleanupVmInstance(const std::shared_ptr<ActiveHcsVm>& vm, bool terminateSystem) const noexcept;
     void StartHvc0ConsoleReader(const std::shared_ptr<ActiveHcsVm>& vm, const std::wstring& logPath) const;
     void StopHvc0ConsoleReader(const std::shared_ptr<ActiveHcsVm>& vm) const noexcept;
 
