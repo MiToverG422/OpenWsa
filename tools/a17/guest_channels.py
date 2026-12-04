@@ -109,7 +109,7 @@ def presented_textures(present):
     return textures
 
 
-def compose(channel, stopping, release_texture):
+def compose(channel, stopping, release_texture, desktop=None):
     while not stopping.is_set():
         request = fields(read_frame(channel, 65536, stopping))
         payload = request.get(4)
@@ -123,11 +123,14 @@ def compose(channel, stopping, release_texture):
         response = field(1, command)
         if command == 1:  # GetDisplayConfigs
             config = b"".join(field(index, value) for index, value in
-                              enumerate((0, 960, 540, 16666667, 160, 160, 1), start=1))
+                              enumerate((0, 960, 540, 8333333 if desktop else 16666667, 160, 160, 1), start=1))
             response += field(2, field(1, config))
         elif command == 2 and isinstance(composition.get(3), bytearray):  # Present
-            for texture in presented_textures(composition[3]):
-                release_texture(texture)
+            if desktop:
+                desktop.present(composition[3])
+            else:
+                for texture in presented_textures(composition[3]):
+                    release_texture(texture)
         send_frame(channel, field(1, call_id) + field(2, 1) + field(3, 0) + field(4, response))
 
 
@@ -166,7 +169,7 @@ CHANNELS = {b"Composition": compose, b"AudioOut": discard_audio,
             b"AudioIn": silent_audio, b"AudioControl": audio_control}
 
 
-def serve_rcm(control, vm_id, stopping, release_texture):
+def serve_rcm(control, vm_id, stopping, release_texture, desktop=None):
     try:
         control.settimeout(1)
         total, message, _, port, name_length, _ = RCM_HEADER.unpack(
@@ -182,7 +185,7 @@ def serve_rcm(control, vm_id, stopping, release_texture):
             channel.connect((vm_id, f"{port:08x}" + HYPERV_SERVICE_SUFFIX))
             print(f"Guest {name[:-1].decode('ascii')} channel connected", flush=True)
             if handler is compose:
-                compose(channel, stopping, release_texture)
+                compose(channel, stopping, release_texture, desktop)
             else:
                 handler(channel, stopping)
     except (EOFError, OSError, ValueError):

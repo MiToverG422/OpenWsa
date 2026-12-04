@@ -3,6 +3,8 @@
 #include "../../src/Service/VirtioFsEngine.h"
 #include "../../src/Service/WslCoreAbi.h"
 
+#include "DesktopFrames.h"
+
 #include <objbase.h>
 #include <algorithm>
 #include <cwctype>
@@ -17,6 +19,7 @@ std::unique_ptr<openwsa::service::VirtioFsEngine> sharedMem;
 std::unique_ptr<openwsa::service::VirtioPciTransport> sharedMemTransport;
 HDV_HOST host = nullptr;
 ID3D11Device1* displayDevice = nullptr;
+openwsa::lab::DesktopFrames desktopFrames;
 
 HRESULT StartDisplayDevice() {
     IDXGIDevice* producer = nullptr;
@@ -152,7 +155,13 @@ extern "C" __declspec(dllexport) void WINAPI LabGpuReleaseTexture(uint64_t share
     texture->Release();
 }
 
+extern "C" __declspec(dllexport) BOOL WINAPI LabGpuCaptureFrame(
+    const openwsa::lab::Layer* layers, unsigned count, unsigned* output) {
+    return desktopFrames.compose(displayDevice, layers, count, output);
+}
+
 extern "C" __declspec(dllexport) void WINAPI LabGpuStop() {
+    desktopFrames = {};
     if (displayDevice) {
         displayDevice->Release();
         displayDevice = nullptr;

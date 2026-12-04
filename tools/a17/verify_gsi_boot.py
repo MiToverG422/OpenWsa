@@ -166,13 +166,45 @@ def show_settings(adb, serial, stage, scrcpy, env, kernel):
                 window.wait(timeout=5)
 
 
+def show_primary_settings(adb, command, serial, stage, kernel, frame_log):
+    from desktop_viewer import show_desktop
+    from uuid import UUID
+
+    log = (stage / "hcs-run.log").read_text(encoding="utf-8")
+    guest = re.search(r"^Creating isolated HCS VM ([0-9a-f-]+)$", log, re.MULTILINE)
+    if not guest:
+        raise RuntimeError("Could not identify the current HCS display")
+    device = ("-s", serial, "shell")
+    adb(*device, "setprop debug.hwui.renderer skiavk; settings put system peak_refresh_rate 120; "
+                 "settings put system min_refresh_rate 120; am force-stop com.android.settings")
+    launch = adb(*device, "am start -W -a android.settings.SETTINGS", timeout=25)
+    if "Status: ok" not in launch:
+        raise RuntimeError("Could not resume Settings on the primary display")
+    for _ in range(20):
+        graphics = adb(*device, "dumpsys gfxinfo com.android.settings")
+        if "Pipeline=Skia (Vulkan)" in graphics and SETTINGS.search(adb(*device, "dumpsys activity activities")):
+            break
+        time.sleep(0.25)
+    else:
+        raise RuntimeError("Could not verify the Settings Vulkan renderer")
+    if adb(*device, "getprop sys.boot_completed").strip() != "1":
+        raise RuntimeError("Android restarted while opening the direct display")
+    print(f"Settings is resumed with Skia Vulkan on {kernel}. sys.boot_completed=1", flush=True)
+    show_desktop(UUID(guest[1]), kernel, command, frame_log)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("stage", type=Path, help="A17 lab staging directory")
     parser.add_argument("--key", type=Path, required=True, help="Private ADB key for the A17 lab only")
     parser.add_argument("--seconds", type=int, default=120)
-    parser.add_argument("--scrcpy", type=Path, help="Show Settings using this scrcpy executable")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--direct-display", action="store_true", help="Open the native 120 Hz A17 lab display")
+    parser.add_argument("--frame-log", type=Path, help="Log native window frame times and pixel checksums")
+    mode.add_argument("--scrcpy", type=Path, help="Show Settings using this scrcpy executable")
     args = parser.parse_args()
+    if args.frame_log and not args.direct_display:
+        parser.error("--frame-log requires --direct-display")
     scrcpy = args.scrcpy.resolve(strict=True) if args.scrcpy else None
 
     log = args.stage / "hcs-run.log"
@@ -203,6 +235,9 @@ def main():
     serial = match[1]
     try:
         kernel = verify(adb, serial, args.stage, args.seconds)
+        if args.direct_display:
+            show_primary_settings(adb, [executable, "-P", port, "-s", serial], serial, args.stage, kernel,
+                                  args.frame_log)
         if scrcpy:
             mirror_env = {**env, "ADB": executable, "ADB_SERVER_SOCKET": f"tcp:localhost:{port}"}
             show_settings(adb, serial, args.stage, scrcpy, mirror_env, kernel)

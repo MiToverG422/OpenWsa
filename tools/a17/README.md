@@ -79,7 +79,18 @@ For an interactive Windows window, pass `--scrcpy $scrcpyExe` to the verifier an
 python -B tools/a17/verify_gsi_boot.py $stage --key $labAdbKey --scrcpy $scrcpyExe
 ```
 
-The interactive path creates a separate Android display for Settings. This avoids the intermittent black frames observed when capturing the primary display while scrolling. It requests Vulkan for Android HWUI with `debug.hwui.renderer=skiavk` and restarts Settings so its renderer picks up the property. This property is scoped to the running lab guest and can also affect other apps launched during that boot. The Android display, video stream, and initial Windows client area all use 960 × 540 at the original Android density of 160 dpi. The capture limit matches the guest display's 60 Hz refresh period. The delivered frame rate depends on rendering and encoding time. The launcher disables encoder downsizing and checks the decoded texture dimensions.
+For the high-refresh primary display, rebuild the GPU DLL and pass `--direct-display` to both the host and the verifier. The host offers Android one 960 × 540, 120 Hz display. The verifier opens a Windows window at the same pixel size, starts Settings with Skia Vulkan, and forwards clicks, dragging, wheel scrolling and Escape/Backspace to the lab guest. Both commands use the same test stage.
+
+```powershell
+# Elevated host
+python -B tools/a17/boot_hcs.py $stage --lab-root $labRoot --seconds 3600 --adb --save-log --gpu (Join-Path $gfxRoot 'hcs_gpu.dll') --direct-display
+# User desktop
+python -B tools/a17/verify_gsi_boot.py $stage --key $labAdbKey --direct-display
+```
+
+The native window consumes the primary display's ordered gfxstream textures on the host GPU adapter. The host batches D3D11 staging copies, composites their cropped pixels, and publishes complete frames into a per-VM double buffer. This removes Android video encoding, ADB video transport, and Windows video decoding. The D3D11 readback and Windows presentation still take time. The optional verifier argument `--frame-log PATH` records window submissions, timestamps and pixel checksums for analysis. Consecutive identical checksums represent repeated content. Independent Windows Graphics Capture measurements can check what the desktop compositor actually shows. To repeat the scrolling test, alternate 300 ms swipes between (510, 420) and (510, 140) on the Settings homepage and the All apps list. Capture the native window at up to 240 fps with its cursor excluded, and count changes in a central 640 × 320 content region over elapsed time. A static page can legitimately produce very few changes.
+
+The scrcpy path creates a separate Android display for Settings. This avoids the intermittent black frames observed when capturing the primary display while scrolling. It requests Vulkan for Android HWUI with `debug.hwui.renderer=skiavk` and restarts Settings so its renderer picks up the property. This property is scoped to the running lab guest and can also affect other apps launched during that boot. The Android display, video stream, and initial Windows client area all use 960 × 540 at the original Android density of 160 dpi. The capture limit matches the guest display's 60 Hz refresh period. The delivered frame rate depends on rendering and encoding time. The launcher disables encoder downsizing and checks the decoded texture dimensions.
 
 The x86_64 mapper copies read-only RGB video encoder input from the shared graphics mapping into ordinary RAM using SSE4.1 streaming loads. This keeps repeated per-component reads during software color conversion off the MMIO mapping. Rebuild the mapper and prepare the graphics vendor image to use this path with an existing lab checkout.
 

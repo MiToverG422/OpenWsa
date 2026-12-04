@@ -135,7 +135,7 @@ def start_hv_service(vm_id, service, handler):
 
 
 class LabGpu:
-    def __init__(self, path, stage):
+    def __init__(self, path, stage, vm_id, direct_display):
         os.environ["WSA_PACKAGE_ROOT"] = str(path.parent)
         os.environ["TEMP"] = str(stage)
         os.environ["TMP"] = str(stage)
@@ -146,6 +146,10 @@ class LabGpu:
         self.process_gsk = bind(dll, "LabGpuProcessGsk", None, c.c_int, pvoid, w.DWORD)
         self.close_gsk = bind(dll, "LabGpuCloseGsk", None, c.c_int)
         self.release_texture = bind(dll, "LabGpuReleaseTexture", None, c.c_uint64)
+        self.desktop = None
+        if direct_display:
+            from direct_frames import DesktopPublisher
+            self.desktop = DesktopPublisher(dll, vm_id)
         self.stop = bind(dll, "LabGpuStop", None)
         self.stopping = threading.Event()
         self.shared_mem = stage / "shared_mem"
@@ -208,7 +212,7 @@ def start_adb_tunnel(vm_id):
     return server
 
 
-def boot(stage, seconds, adb, gpu_path):
+def boot(stage, seconds, adb, gpu_path, direct_display=False):
     kernel = stage / "kernel"
     initrd = stage / "initrd.img"
     disks = {lun: stage / f"{name}.vhdx" for lun, name in PARTS.items()}
@@ -278,13 +282,13 @@ def boot(stage, seconds, adb, gpu_path):
         perform("HcsCreateComputeSystem", lambda op: hcs_create(vm_id, json.dumps(config), op, None, c.byref(vm)))
         created = True
         if gpu_path:
-            gpu = LabGpu(gpu_path, stage)
+            gpu = LabGpu(gpu_path, stage, vm_id, direct_display)
             verify(gpu.start(), "Starting D3D11 and gfxstream")
             print("Started D3D11 and gfxstream", flush=True)
             for service in GSK_SERVICES:
                 listeners.append(start_hv_service(vm_id, service, gpu.serve_gsk))
             listeners.append(start_hv_service(vm_id, RCM_SERVICE,
-                             lambda request: serve_rcm(request, vm_id, gpu.stopping, gpu.release_texture)))
+                             lambda request: serve_rcm(request, vm_id, gpu.stopping, gpu.release_texture, gpu.desktop)))
         perform("HcsStartComputeSystem", lambda op: hcs_start(vm, op, None))
         print(f"Started isolated HCS VM {vm_id}", flush=True)
         if gpu:
@@ -308,6 +312,8 @@ def boot(stage, seconds, adb, gpu_path):
             listener.shutdown()
             listener.server_close()
         if gpu:
+            if gpu.desktop:
+                gpu.desktop.close()
             gpu.stop()
         if vm:
             hcs_close(vm)
@@ -324,7 +330,10 @@ def main():
     parser.add_argument("--adb", action="store_true")
     parser.add_argument("--gpu", type=Path, help="Use the isolated Virtio GPU/gfxstream host DLL")
     parser.add_argument("--save-log", action="store_true")
+    parser.add_argument("--direct-display", action="store_true", help="Publish 120 Hz primary display frames for the native lab viewer")
     arguments = parser.parse_args()
+    if arguments.direct_display and not (arguments.gpu and arguments.adb):
+        parser.error("--direct-display requires --gpu and --adb")
     stage = arguments.stage.resolve(strict=True)
     lab = arguments.lab_root.resolve(strict=True)
     if not stage.is_relative_to(lab) or stage == lab:
@@ -336,13 +345,13 @@ def main():
         with (stage / "hcs-run.log").open("w", encoding="utf-8") as log:
             with contextlib.redirect_stdout(log), contextlib.redirect_stderr(log):
                 try:
-                    boot(stage, arguments.seconds, arguments.adb, gpu)
+                    boot(stage, arguments.seconds, arguments.adb, gpu, arguments.direct_display)
                 except (OSError, ValueError) as error:
                     print(error, flush=True)
                     return 1
                 print("HCS trial finished", flush=True)
         return 0
-    boot(stage, arguments.seconds, arguments.adb, gpu)
+    boot(stage, arguments.seconds, arguments.adb, gpu, arguments.direct_display)
     return 0
 
 
