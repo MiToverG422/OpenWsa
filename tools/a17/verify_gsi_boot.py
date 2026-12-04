@@ -99,6 +99,7 @@ def verify(adb, serial, stage, seconds):
         (stage / "settings.png").write_bytes(screenshot)
         print(f"SurfaceFlinger PID {compositor} remained active after capture and diagnostics.", flush=True)
         print("Confirmed sys.boot_completed=1 after opening Settings.", flush=True)
+        print("Guest kernel " + adb(*device, "shell", "uname", "-r").strip(), flush=True)
         print(adb(*device, "shell", "getprop ro.build.version.sdk_full; getprop ro.build.id; getenforce").strip(),
               flush=True)
         print(adb(*device, "shell", "ls /dev/dri/renderD*").strip(), flush=True)

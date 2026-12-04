@@ -14,6 +14,33 @@ The guest reached Android second-stage init with enforcing SELinux, mounted its 
 
 The rebuilt 6.6.163 kernel uses `kernel/openwsa_android17.fragment` and the Android Common Kernel `android15-6.6-lts` commit `75935bb82f02`. The resulting `vmlinux` has a `.BTF` section, and the stock AOSP BPF loader exited with status 0 on Hyper-V. ADB reported SDK `37.2`, build `CP41.260831.007.A3`, and SELinux `Enforcing`. [Android Common Kernel source](https://android.googlesource.com/kernel/common/+/75935bb82f02aecb14e6ff43ac03116b7a6a4242) · [Android 17 kernel telemetry and BTF](https://source.android.com/docs/whatsnew/android-17-release#collect-kernel-telemetry-with-ebpf)
 
+## Build the Android 17 Linux 6.18 kernel
+
+The A17 test profile targets `android17-6.18-lts` at commit `841e14e620234600bd125d0a860a7a8039446620` (Linux 6.18.66). The x86_64 defconfig carries forward the OpenWsa Hyper-V storage and vsock drivers, Virtio GPU, VirtioFS with DAX, and Android BPF with BTF. The required drivers are built in. [Android Common Kernel source](https://android.googlesource.com/kernel/common/+/841e14e620234600bd125d0a860a7a8039446620)
+
+The profile enables `F2FS_UNFAIR_RWSEM` for the ACK's F2FS read-lock hook and `CPUSETS_V1` so the GSI can mount its legacy cpuset controller. The ACK's Rust ashmem driver provides shared memory for the GSI and vendor. With module versioning enabled, Rust requires `GENDWARFKSYMS`. The legacy IPv4 and IPv6 iptables drivers are built in so the GSI's `netd` can install its firewall rules.
+
+Build on Linux or WSL2 with Clang, LLD, LLVM, pahole, Rust with its matching library sources, bindgen 0.71.1 or newer, libclang, libdw development headers, and the usual kernel build dependencies. Make `rustc` and `bindgen` available on `PATH` and set `RUST_LIB_SRC` if your distribution installs the Rust library sources separately. Set `openwsa` to the absolute path of this checkout and `build` to a new absolute build directory. [Linux 6.18 Rust toolchain setup](https://docs.kernel.org/6.18/rust/quick-start.html)
+
+The smoke-test kernel was built with Clang and LLD 18.1.3, Rust 1.91.1, bindgen 0.71.1, and pahole 1.25.
+
+```sh
+git init common
+git -C common fetch --depth=1 https://android.googlesource.com/kernel/common \
+    841e14e620234600bd125d0a860a7a8039446620
+git -C common checkout --detach FETCH_HEAD
+mkdir -p "$build"
+cp "$openwsa/kernel/openwsa_android17_6_18_defconfig" "$build/.config"
+make -C common O="$build" ARCH=x86_64 LLVM=1 rustavailable
+make -C common O="$build" ARCH=x86_64 LLVM=1 olddefconfig
+grep -Fx 'CONFIG_ASHMEM=y' "$build/.config" || exit 1
+grep -Fx 'CONFIG_DEBUG_INFO_BTF=y' "$build/.config" || exit 1
+make -C common O="$build" ARCH=x86_64 LLVM=1 LOCALVERSION= -j"$(nproc)" bzImage
+llvm-readelf --sections "$build/vmlinux" | grep -E '[[:space:]]\.BTF[[:space:]]'
+```
+
+Copy `arch/x86/boot/bzImage` from the build directory to the test stage as `kernel`. The graphics smoke test uses that staged kernel with the same A17 images and ramdisk.
+
 ## Graphics smoke test
 
 Prepare the test vendor image with `--enable-adb --enable-graphics --hal-dir $guestHals`. The graphics option preserves the `shared_mem` VirtioFS mount with DAX and restores the graphics policy mappings normally provided by OpenWsa's `system_ext`. Vendor preparation removes the OpenWsa framework overlay that names a WSA-specific display policy provider. It declares the companion device feature to start the service required by the GSI's VirtualDeviceManager.
@@ -46,4 +73,4 @@ Run the verifier from a second terminal after `hcs-run.log` reports the loopback
 python -B tools/a17/verify_gsi_boot.py $stage --key $labAdbKey
 ```
 
-The Hyper-V smoke test reached the Settings homepage with SELinux enforcing on build `CP41.260831.007.A3` and kernel `6.6.163-openwsa+`. SurfaceFlinger reported the NVIDIA D3D11 renderer through ANGLE. The same isolated setup accepted a mouse click from a Windows scrcpy window and opened a Settings subpage.
+The Hyper-V smoke test reached the Settings homepage on build `CP41.260831.007.A3` with both `6.6.163-openwsa+` and `6.18.66-openwsa`. On 6.18, a cold boot with fresh test userdata passed `NetBpfLoad`, left `netd` running, and reached `sys.boot_completed=1` with SELinux enforcing. SurfaceFlinger stayed active through the Settings screen capture and reported the NVIDIA D3D11 renderer through ANGLE. A mouse click in the Windows scrcpy window opened Network & internet. ADB confirmed `sys.boot_completed=1` again after returning to the Settings homepage.
