@@ -1,6 +1,5 @@
 #pragma once
 
-#include "WsaClientInterfaces.h"
 #include "../Service/VirtioPciTransport.h"
 
 #include <Windows.h>

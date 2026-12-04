@@ -707,11 +707,16 @@ static int32_t m5_getStandardMetadata(
             buf_entry_t* e = find_entry_locked(buffer);
             if (e) {
                 if (!e->name_cached) {
-                    if (h->nameSize > 0 && h->nameSize <= 128) {
-                        void* ptr = ensure_mapped_locked(e);
-                        if (ptr && (uint64_t)h->nameOffset + (uint64_t)h->nameSize <= (uint64_t)e->bo_size) {
-                            memcpy(e->name, (const uint8_t*)ptr + h->nameOffset, h->nameSize);
-                            e->name_len = h->nameSize;
+                    const uint32_t size = h->nameSize;
+                    const uint32_t offset = h->nameOffset;
+                    if (size > 0 && size <= sizeof(e->name)) {
+                        const volatile uint8_t* ptr = ensure_mapped_locked(e);
+                        if (ptr && (uint64_t)offset + size <= e->bo_size) {
+                            // Virtio GPU host-visible memory can require scalar MMIO reads.
+                            for (uint32_t i = 0; i < size; ++i) {
+                                e->name[i] = (char)ptr[(size_t)offset + i];
+                            }
+                            e->name_len = size;
                         }
                     }
                     e->name_cached = true;

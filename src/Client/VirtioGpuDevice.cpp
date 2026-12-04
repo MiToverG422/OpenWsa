@@ -1,11 +1,12 @@
 #include "VirtioGpuDevice.h"
-#include "VmHostSession.h"
+#include "../Common/ClientLog.h"
 
 #include <Objbase.h>
 #include <dxgi1_6.h>
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
+#include <cwctype>
 #include <filesystem>
 #include <vector>
 

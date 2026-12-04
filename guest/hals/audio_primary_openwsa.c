@@ -174,15 +174,15 @@ struct audio_stream_out {
     int      (*stop)(const struct audio_stream_out* stream);
     int      (*create_mmap_buffer)(const struct audio_stream_out* stream, int32_t min_size, void* info);
     int      (*get_mmap_position)(const struct audio_stream_out* stream, void* pos);
-    int      (*update_source_metadata)(struct audio_stream_out* stream, const void* meta);
-    int      (*select_presentation)(struct audio_stream_out* stream, int pres_id, int prog_id);
-    int      (*set_dual_mono_mode)(struct audio_stream_out* stream, int mode);
+    void     (*update_source_metadata)(struct audio_stream_out* stream, const void* meta);
+    int      (*set_event_callback)(struct audio_stream_out* stream, void* cb, void* cookie);
+    void     (*update_source_metadata_v7)(struct audio_stream_out* stream, const void* meta);
     int      (*get_dual_mono_mode)(struct audio_stream_out* stream, int* mode);
-    int      (*set_audio_description_mix_level)(struct audio_stream_out* stream, float db);
+    int      (*set_dual_mono_mode)(struct audio_stream_out* stream, int mode);
     int      (*get_audio_description_mix_level)(struct audio_stream_out* stream, float* db);
+    int      (*set_audio_description_mix_level)(struct audio_stream_out* stream, float db);
     int      (*get_playback_rate_parameters)(struct audio_stream_out* stream, void* rate);
     int      (*set_playback_rate_parameters)(struct audio_stream_out* stream, const void* rate);
-    int      (*update_source_metadata_v7)(struct audio_stream_out* stream, const void* meta);
     int      (*set_latency_mode)(struct audio_stream_out* stream, int mode);
     int      (*get_recommended_latency_modes)(struct audio_stream_out* stream, void* modes, size_t* n);
     int      (*set_latency_mode_callback)(struct audio_stream_out* stream, void* cb, void* cookie);
@@ -226,6 +226,7 @@ struct audio_hw_device {
                                   struct audio_config* config, struct audio_stream_in** stream_in,
                                   int flags, const char* address, int source);
     void     (*close_input_stream)(struct audio_hw_device* dev, struct audio_stream_in* stream_in);
+    int      (*get_microphones)(const struct audio_hw_device* dev, void* arr, size_t* n);
     int      (*dump)(const struct audio_hw_device* dev, int fd);
     int      (*set_master_mute)(struct audio_hw_device* dev, bool mute);
     int      (*get_master_mute)(struct audio_hw_device* dev, bool* mute);
@@ -235,12 +236,10 @@ struct audio_hw_device {
     int      (*release_audio_patch)(struct audio_hw_device* dev, int handle);
     int      (*get_audio_port)(struct audio_hw_device* dev, void* port);
     int      (*set_audio_port_config)(struct audio_hw_device* dev, const void* config);
-    int      (*get_microphones)(const struct audio_hw_device* dev, void* arr, size_t* n);
-    int      (*set_audio_port_v7)(struct audio_hw_device* dev, const void* port);
+    int      (*add_device_effect)(struct audio_hw_device* dev, int device, void* effect);
+    int      (*remove_device_effect)(struct audio_hw_device* dev, int device, void* effect);
     int      (*get_audio_port_v7)(struct audio_hw_device* dev, void* port);
-    int      (*create_audio_patch_v7)(struct audio_hw_device* dev, unsigned int ns, const void* s,
-                                      unsigned int nd, const void* d, int* handle);
-    int      (*set_connected_state_v7)(struct audio_hw_device* dev, const void* port, bool connected);
+    int      (*set_device_connected_state_v7)(struct audio_hw_device* dev, void* port, bool connected);
 };
 
 struct audio_module {
