@@ -1,6 +1,7 @@
 #include "WsaServiceCom.h"
 #include "VirtualBootloader.h"
 #include "VmConfigBuilder.h"
+#include "../Common/OpenWsaGuestImage.h"
 #include "VmEventServer.h"
 
 #include <ObjIdl.h>
@@ -480,6 +481,7 @@ HRESULT __stdcall OpenWsaServiceImpl::StartVirtualMachine(
     VmStartParams params;
     params.memorySizeBytes = memorySizeBytes;
     params.installPath = packageRoot;
+    params.embeddedGsiPartitions = openwsa::guest::UsesEmbeddedGsi(packageRoot);
     params.fstabVersion = fstabVersion;
     params.userdataVhdxPath = userdataVhdxPath;
     params.metadataVhdxPath = metadataVhdxPath;

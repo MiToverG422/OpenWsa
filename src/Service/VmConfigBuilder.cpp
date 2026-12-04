@@ -282,6 +282,7 @@ HRESULT VmConfigBuilder::Build(const VmStartParams& params, std::wstring* errorD
 
     // 1. Kernel command line matching WsaService!0x14000c009..0x14000cc78 + M3 Bootloader state
     kernelCmdline_ = kBaseKernelCmdline;
+    if (params.embeddedGsiPartitions) kernelCmdline_ += L"openwsa.gsi=1 ";
     if (params.bootloaderLocked) {
         kernelCmdline_ += L"androidboot.verifiedbootstate=green androidboot.flash.locked=1 androidboot.vbmeta.device_state=locked ";
     } else {
@@ -330,14 +331,20 @@ HRESULT VmConfigBuilder::Build(const VmStartParams& params, std::wstring* errorD
     const wchar_t* emptyStr = InternString(L"");
     disks_.push_back({InternString(sysPath), ext4Str, emptyStr, kWslCoreDiskFlagReadOnly | kWslCoreDiskFlagRootFs, 0});
     disks_.push_back({InternString(venPath), ext4Str, emptyStr, kWslCoreDiskFlagReadOnly, 0});
-    disks_.push_back({InternString(sysExtPath), ext4Str, emptyStr, kWslCoreDiskFlagReadOnly, 0});
-    disks_.push_back({InternString(prodPath), ext4Str, emptyStr, kWslCoreDiskFlagReadOnly, 0});
+    // HCS indexes this table by SCSI LUN. GSI keeps product/system_ext on LUN 0.
+    if (params.embeddedGsiPartitions) {
+        disks_.resize(4);
+    } else {
+        disks_.push_back({InternString(sysExtPath), ext4Str, emptyStr, kWslCoreDiskFlagReadOnly, 0});
+        disks_.push_back({InternString(prodPath), ext4Str, emptyStr, kWslCoreDiskFlagReadOnly, 0});
+    }
     disks_.push_back({InternString(params.userdataVhdxPath), ext4Str, emptyStr, kWslCoreDiskFlagReadWrite, 0});
     disks_.push_back({InternString(params.metadataVhdxPath), ext4Str, emptyStr, kWslCoreDiskFlagReadWrite, 0});
     if (!params.bootVhdxPath.empty()) {
         disks_.push_back({InternString(params.bootVhdxPath), ext4Str, emptyStr, kWslCoreDiskFlagReadWrite, 0});
     }
     if (!params.miscVhdxPath.empty()) {
+        if (params.embeddedGsiPartitions) disks_.resize(7);
         disks_.push_back({InternString(params.miscVhdxPath), ext4Str, emptyStr, kWslCoreDiskFlagReadWrite, 0});
     }
 

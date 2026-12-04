@@ -13,6 +13,7 @@ struct VmStartParams {
     uint64_t memorySizeBytes = 0;
     std::wstring installPath;
     uint32_t fstabVersion = 1;
+    bool embeddedGsiPartitions = false;
     std::wstring userdataVhdxPath;
     std::wstring metadataVhdxPath;
     std::wstring displayName;

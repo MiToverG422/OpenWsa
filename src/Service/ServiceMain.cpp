@@ -244,6 +244,19 @@ int RunTestConfig() {
         std::fwprintf(stderr, L"[OpenWsaService] FAIL fstabVersion=2 test\n");
         return 7;
     }
+    p.embeddedGsiPartitions = true;
+    p.bootVhdxPath = L"boot.vhdx";
+    p.miscVhdxPath = L"misc.vhdx";
+    if (FAILED(builder.Build(p, &err))) return 9;
+    const auto* gsi = builder.Options();
+    if (!wcsstr(gsi->kernelCommandLine, L"openwsa.gsi=1 ") || gsi->diskCount != 8 ||
+        gsi->disks[2].hostPath || gsi->disks[3].hostPath ||
+        p.userdataVhdxPath != gsi->disks[4].hostPath || p.metadataVhdxPath != gsi->disks[5].hostPath ||
+        p.bootVhdxPath != gsi->disks[6].hostPath || p.miscVhdxPath != gsi->disks[7].hostPath) {
+        std::fwprintf(stderr, L"[OpenWsaService] FAIL embedded GSI disk layout\n");
+        return 10;
+    }
+    std::wprintf(L"[OpenWsaService] Embedded GSI kernel argument and SCSI LUN layout passed.\n");
     p.fstabVersion = 99;
     if (builder.Build(p, &err) != E_INVALIDARG) {
         std::fwprintf(stderr, L"[OpenWsaService] FAIL fstabVersion=99 did not reject with E_INVALIDARG\n");

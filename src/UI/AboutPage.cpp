@@ -1,4 +1,5 @@
-#include "pch.h"
+﻿#include "pch.h"
+#include "../Common/OpenWsaGuestImage.h"
 #include "../Common/OpenWsaI18n.h"
 #include "Pages.h"
 #include "UiTheme.h"
@@ -30,7 +31,7 @@ namespace OpenWsaSettings::UI
             mid.Spacing(4.0);
             mid.Children().Append(MakeTitleText(L"OpenWsa"));
             mid.Children().Append(MakeSubtitleText(
-                openwsa::i18n::Tr(L"面向 Windows 的独立开源 Android 运行环境（Android 15 QPR2 · Linux 6.6 LTS · OpenWsaService / OpenWsaClient / OpenWsaSettings）")));
+                openwsa::i18n::Tr(openwsa::guest::IsAndroid17Package() ? L"面向 Windows 的独立开源 Android 运行环境（Android 17 · Linux 6.18 LTS · OpenWsaService / OpenWsaClient / OpenWsaSettings）" : L"面向 Windows 的独立开源 Android 运行环境（Android 15 QPR2 · Linux 6.6 LTS · OpenWsaService / OpenWsaClient / OpenWsaSettings）")));
 
             Controls::Image brandImg;
             brandImg.Width(44.0);
@@ -140,7 +141,7 @@ namespace OpenWsaSettings::UI
             copyTb.Margin(Xaml::Thickness{ 0, kMediumMargin, 0, kSmallMargin });
             root.Children().Append(copyTb);
 
-            std::wstring verText = L"OpenWsa v2.3.0 (Android 15 QPR2 API 35 · WinUI 3 · Apache-2.0)";
+            std::wstring verText = openwsa::guest::IsAndroid17Package() ? L"OpenWsa (Android 17 · WinUI 3 · Apache-2.0)" : L"OpenWsa v2.3.0 (Android 15 QPR2 API 35 · WinUI 3 · Apache-2.0)";
             try
             {
                 auto ver = winrt::Windows::ApplicationModel::Package::Current().Id().Version();

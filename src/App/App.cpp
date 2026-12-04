@@ -1,4 +1,4 @@
-#include "pch.h"
+﻿#include "pch.h"
 #include "../Common/OpenWsaI18n.h"
 #ifdef max
 #undef max
@@ -21,7 +21,6 @@
 #include <microsoft.ui.xaml.window.h>
 #include <shobjidl.h>
 #include <shellapi.h>
-#include "A17Home.h"
 #pragma comment(lib, "comctl32.lib")
 #pragma comment(lib, "dwmapi.lib")
 #include <winrt/Microsoft.UI.Composition.SystemBackdrops.h>
@@ -1008,11 +1007,6 @@ namespace
             try
             {
             Window window;
-            if (!openwsa::preview::ClientPath().empty()) {
-                m_window = window;
-                openwsa::preview::ShowHome(window);
-                return;
-            }
             window.Title(L"OpenWsa");
 
             try
@@ -4052,8 +4046,22 @@ namespace
 
 int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR cmdLine, int)
 {
-    if (cmdLine && _wcsicmp(cmdLine, L"--a17-preview") == 0)
-        return openwsa::preview::Launch() ? 0 : 1;
+    // A lab directory has no packaged service identity. The normal backend would
+    // discover the installed WSA package and send launches to the user's A15 VM.
+    wchar_t executable[32768]{};
+    GetModuleFileNameW(nullptr, executable, 32768);
+    auto root = std::filesystem::path(executable).parent_path();
+    if (_wcsicmp(root.filename().c_str(), L"OpenWsaSettings") == 0) root = root.parent_path();
+    std::error_code ec;
+    if (std::filesystem::is_regular_file(root / L"Tools" / L"A17" / L"preview.json", ec)) {
+        if (cmdLine && _wcsicmp(cmdLine, L"--a17-preview") == 0) {
+            auto client = root / L"WsaClient" / L"WsaClient.exe";
+            return reinterpret_cast<INT_PTR>(ShellExecuteW(nullptr, L"open", client.c_str(),
+                L"--a17-preview", nullptr, SW_SHOWNORMAL)) > 32 ? 0 : 1;
+        }
+        MessageBoxW(nullptr, L"此目录是独立的 A17 图形测试环境。OpenWsa 主界面需要与 A17 原生服务一同安装。", L"OpenWsa", MB_OK);
+        return 1;
+    }
     g_cmdLine = cmdLine ? cmdLine : L"";
     openwsa::i18n::Initialize(g_cmdLine.c_str());
 
@@ -4084,16 +4092,6 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR cmdLine, int)
     if (g_cmdLine.find(L"--backend-probe") != std::wstring::npos)
     {
         return RunBackendProbe(g_cmdLine);
-    }
-
-    if (!openwsa::preview::ClientPath().empty()) {
-        if (auto existing = FindWindowW(nullptr, L"OpenWsa · Android 17")) {
-            ShowWindow(existing, SW_RESTORE);
-            SetForegroundWindow(existing);
-            return 0;
-        }
-        Application::Start([](ApplicationInitializationCallbackParams const&) { make<App>(); });
-        return 0;
     }
 
     // Strict Single-Instance Guard: prevents duplicate processes & duplicate Desktop Widget boxes!

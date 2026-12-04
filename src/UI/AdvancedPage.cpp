@@ -1,4 +1,5 @@
-#include "pch.h"
+﻿#include "pch.h"
+#include "../Common/OpenWsaGuestImage.h"
 #include "../Common/OpenWsaI18n.h"
 #include "Pages.h"
 #include "UiTheme.h"
@@ -490,13 +491,13 @@ namespace OpenWsaSettings::UI
             Controls::StackPanel mid;
             mid.Spacing(2.0);
             mid.Children().Append(MakeTitleText(openwsa::i18n::Tr(L"OpenWsa 开源运行时")));
-            mid.Children().Append(MakeSubtitleText(openwsa::i18n::Tr(L"Android 15 QPR2 (API 35) · Linux 6.6 LTS · 原版 Android 设置。")));
+            mid.Children().Append(MakeSubtitleText(openwsa::i18n::Tr(openwsa::guest::IsAndroid17Package() ? L"Android 17 (API 37) · Linux 6.18 LTS · 原版 Android 设置。" : L"Android 15 QPR2 (API 35) · Linux 6.6 LTS · 原版 Android 设置。")));
 
             auto row = MakeSettingRow(L"\uE950", mid, nullptr, false,
                                       Xaml::Thickness{ 0, kSmallMargin, 0, kSmallMargin });
             auto archCard = MakeCard(row);
             root.Children().Append(archCard);
-            AddAdvSearch(outSearch, openwsa::i18n::Tr(L"OpenWsa 开源运行时"), openwsa::i18n::Tr(L"Android 15 QPR2 · Linux 6.6 LTS 系统架构信息"), L"runtime android linux kernel 架构 运行时 开源", L"\uE950", nullptr, archCard);
+            AddAdvSearch(outSearch, openwsa::i18n::Tr(L"OpenWsa 开源运行时"), openwsa::i18n::Tr(openwsa::guest::IsAndroid17Package() ? L"Android 17 · Linux 6.18 LTS 系统架构信息" : L"Android 15 QPR2 · Linux 6.6 LTS 系统架构信息"), L"runtime android linux kernel 架构 运行时 开源", L"\uE950", nullptr, archCard);
         }
 
         // ------------------------------------------------------------------

@@ -2,7 +2,6 @@
 """Verify the isolated GSI over its loopback ADB tunnel."""
 
 import argparse
-import json
 import os
 from pathlib import Path
 import re
@@ -259,11 +258,6 @@ def main():
                 raise RuntimeError(f"Magisk daemon check failed: {daemon} {version}")
             print(f"Magisk daemon PID {daemon}, version {version}", flush=True)
         if args.direct_display or args.native_client:
-            if args.native_client:
-                session = args.stage / "client-session.json"
-                tmp = session.with_suffix(".tmp")
-                tmp.write_text(json.dumps(dict(serial=serial, port=port)), encoding="ascii")
-                tmp.replace(session)
             show_primary_settings(adb, [executable, "-P", port, "-s", serial], serial, args.stage, kernel,
                                   args.frame_log, args.native_client)
         if scrcpy:
@@ -271,7 +265,6 @@ def main():
             show_settings(adb, serial, args.stage, scrcpy, mirror_env, kernel)
     finally:
         if args.native_client:
-            (args.stage / "client-session.json").unlink(missing_ok=True)
             console = args.stage / "console.log"
             offset = console.stat().st_size if console.exists() else 0
             adb("-s", serial, "shell", "sync; reboot -p", timeout=8)
